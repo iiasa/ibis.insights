@@ -1,6 +1,6 @@
 Package: ibis.insights
 Title: An 'R' Implementation of the InSiGHTS Framework
-Version: 0.9
+Version: 0.10
 Authors@R: 
     person("Martin", "Jung", , "martinjung@zoho.com", role = c("aut", "cre", "cph"),
            comment = c(ORCID = "0000-0002-7569-1390"))
@@ -30,16 +30,16 @@ Imports:
     terra (>= 1.7-80),
     stars (>= 0.6-7),
     assertthat,
-    lubridate,
     methods,
-    units
+    units,
+    lubridate
 Remotes: 
     iiasa/ibis.iSDM
 Depends: 
     R (>= 4.2.0)
 Suggests: 
     testthat (>= 3.0.0),
-    FNN,
+    ncdf4,
     progress,
     knitr,
     rmarkdown,

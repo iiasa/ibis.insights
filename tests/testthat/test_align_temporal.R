@@ -30,12 +30,10 @@ test_that("align_temporal aligns SpatRaster layers to target years", {
   expect_equal(terra::nlyr(out), 4)
   expect_equal(as.numeric(terra::values(out, mat = TRUE)[1, ]), c(10, 10, 20, 30))
   out_time <- terra::time(out)
-  if(inherits(out_time, "POSIXt")) {
-    out_years <- as.integer(format(as.POSIXct(out_time), "%Y"))
-  } else if(inherits(out_time, "Date")) {
-    out_years <- as.integer(format(out_time, "%Y"))
+  out_years <- if(inherits(out_time, c("Date", "POSIXt"))) {
+    lubridate::year(out_time)
   } else {
-    out_years <- as.integer(as.numeric(out_time))
+    as.numeric(out_time)
   }
   expect_equal(
     out_years,
@@ -164,4 +162,22 @@ test_that("align_temporal validates matching temporal object types", {
   star <- stars::st_set_dimensions(star, "time", values = as.Date("2000-01-01"))
 
   expect_error(align_temporal(raster, star), "both be")
+})
+
+test_that("to_years steps month and year units on the calendar", {
+
+  skip_if_not_installed("units")
+
+  years_since <- function(v, u) {
+    as.numeric(to_years(units::set_units(v, u, mode = "standard"), "x"))
+  }
+  # Fixed-length years and months used to land on 31 December after leap years.
+  expect_equal(years_since(0:4, "years since 2000-01-01"), 2000:2004)
+  expect_equal(years_since(c(0, 11, 12, 24), "months since 2000-01-01"),
+               c(2000, 2000, 2001, 2002))
+  # Three-digit epochs, as in LUH2 ("years since 850-01-01").
+  expect_equal(years_since(c(0, 1165), "years since 850-01-01"), c(850, 2015))
+  expect_equal(years_since(c(0, 36524.5), "days since 1850-01-01 00:00:00"),
+               c(1850, 1950))
+  expect_error(to_years(units::set_units(1, "days"), "x"), "epoch")
 })

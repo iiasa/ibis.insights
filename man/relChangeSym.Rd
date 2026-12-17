@@ -7,12 +7,13 @@
 relChangeSym(v)
 }
 \arguments{
-\item{v}{A \code{\link{numeric}} vector with length greater than 1 and first element > 0.}
+\item{v}{A \code{\link{numeric}} vector with length greater than 1.}
 }
 \value{
 A \code{\link{numeric}} vector of symmetric relative differences, bounded in
-\eqn{[-1, 1]}. Returns \code{NA} where the denominator
-\eqn{x_t + x_0 = 0}.
+\eqn{[-1, 1]} for non-negative inputs. Returns \code{NA} where the
+denominator \eqn{x_t + x_0 = 0}; a zero baseline gives \code{1} for any
+gain.
 }
 \description{
 Computes the symmetric relative difference of a numeric vector with respect

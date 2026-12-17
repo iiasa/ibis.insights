@@ -31,7 +31,7 @@ Alternatively a \code{DistributionModel} or \code{BiodiversityScenario}
 fitted with \code{ibis.iSDM} package can be supplied.}
 
 \item{lu}{A \code{\link[terra:SpatRaster]{SpatRaster}} or temporal \code{\link{stars}} object of the future land-use areas to be applied to the range.
-\strong{Each layer has to be in area units and greater than or equal to 0.} Multi-layer inputs are summed.}
+\strong{Each layer has to be in area units and greater than or equal to 0.} Layers sharing a time stamp (or all layers, without time stamps) are summed.}
 
 \item{other}{Optional \code{\link[terra:SpatRaster]{SpatRaster}} or temporal \code{\link{stars}} object describing additional suitable conditions for the species.
 Values must already be suitability weights in \code{[0, 1]}.}
@@ -49,16 +49,29 @@ Use this method when \code{lu} values are continuous areal units such as
 \code{km2}. For cell shares or suitability weights in \code{[0, 1]}, use
 \code{\link[=insights_fraction]{insights_fraction()}} instead.
 
-If \code{lu} has multiple layers or attributes, they are summed before being
-applied to the range. Optional \code{other} layers can be supplied as
+If \code{lu} has multiple land-use classes (layers or attributes), they are
+summed before being applied to the range. Optional \code{other} layers can be supplied as
 additional suitability or condition masks, but they must already be scaled to
 \code{[0, 1]}; raw environmental layers such as elevation should be converted
 to a suitability mask before calling this function.
 
-Raster inputs are reprojected, cropped, and resampled to the range geometry
-when needed. Temporal \code{\link{stars}} inputs may use a \code{time} or \code{Time}
-dimension name. If \code{outfile} is supplied, the extension is adjusted to
-\code{.tif} for raster output or \code{.nc} for \code{\link{stars}} output.
+Inputs are reprojected, cropped, and resampled to the range grid when
+needed.
+
+\strong{Time steps.} A temporal input is either a \code{\link{stars}} object with a
+\code{time} (or \code{Time}) dimension, or a \code{\link[terra:SpatRaster]{SpatRaster}} whose layers
+carry time stamps set with \code{\link[terra:time]{terra::time()}}. Layers of \code{lu} that share
+a time stamp are treated as land-use classes and summed; without time stamps
+all layers are summed. When \code{range} and \code{lu} have different time
+steps, \code{lu} is matched to the range time steps with
+\code{\link[=align_temporal]{align_temporal()}}. A single-layer input is applied to every time step of
+the other inputs.
+
+\strong{Output.} The result is a \code{\link{stars}} object if \code{range} or
+\code{lu} is one, otherwise a \code{\link[terra:SpatRaster]{SpatRaster}}. If \code{outfile} is supplied,
+the extension is adjusted to \code{.tif} for \code{\link[terra:SpatRaster]{SpatRaster}} output or
+\code{.nc} for \code{\link{stars}} output. NetCDF output keeps the time axis and
+requires the \pkg{ncdf4} package.
 
 Direct \code{ibis.iSDM} \code{DistributionModel} and
 \code{BiodiversityScenario} methods use thresholded layers. Continuous

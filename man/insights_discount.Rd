@@ -15,16 +15,18 @@ insights_discount(
   target = 0.95,
   tau = NULL,
   a50 = NULL,
-  k = NULL
+  k = NULL,
+  q0 = 0,
+  qmax = 1
 )
 
-\S4method{insights_discount}{SpatRaster,SpatRaster}(lu,age,target_age,target,tau,a50,k)
+\S4method{insights_discount}{SpatRaster,SpatRaster}(lu,age,target_age,target,tau,a50,k,q0,qmax)
 
-\S4method{insights_discount}{SpatRaster,stars}(lu,age,target_age,target,tau,a50,k)
+\S4method{insights_discount}{SpatRaster,stars}(lu,age,target_age,target,tau,a50,k,q0,qmax)
 
-\S4method{insights_discount}{stars,SpatRaster}(lu,age,target_age,target,tau,a50,k)
+\S4method{insights_discount}{stars,SpatRaster}(lu,age,target_age,target,tau,a50,k,q0,qmax)
 
-\S4method{insights_discount}{stars,stars}(lu,age,target_age,target,tau,a50,k)
+\S4method{insights_discount}{stars,stars}(lu,age,target_age,target,tau,a50,k,q0,qmax)
 }
 \arguments{
 \item{lu}{A \code{\link[terra:SpatRaster]{SpatRaster}} or temporal \code{\link{stars}} object of the land-use
@@ -54,6 +56,13 @@ establishment quality reaches \code{0.5}. Must be supplied together with
 \item{k}{Optional single positive \code{\link{numeric}} slope or steepness parameter
 for the smoothed-threshold parameterization. Must be supplied together with
 \code{a50}.}
+
+\item{q0}{A single \code{\link{numeric}} in \code{[0, qmax]}: the starting value of the
+maturity factor (lower asymptote in the smoothed-threshold form).
+Default: \code{0}.}
+
+\item{qmax}{A single \code{\link{numeric}} in \code{(0, 1]}: the ceiling of the
+maturity factor reached at high age. Default: \code{1}.}
 }
 \value{
 A discounted version of \code{lu} in the same format as the input.
@@ -119,6 +128,19 @@ When \code{a50} and \code{k} are supplied, \code{target_age} and
 \code{target} are ignored. The \code{tau} and smoothed-threshold
 parameterizations are mutually exclusive.
 
+\strong{Starting value and ceiling}: in all three forms the maturity factor
+\eqn{Q} can be rescaled to start at \code{q0} and level off at \code{qmax}:
+
+\deqn{Q^* = q_0 + (q_{max} - q_0) \times Q}{Q* = q0 + (qmax - q0) * Q}
+
+\code{q0} is the value new habitat already provides (e.g. restored sites
+often start at around a tenth of reference value), and \code{qmax} the
+share of reference value that is eventually reached (restored sites often
+stay below reference). With \code{q0} and \code{qmax}, \code{target} is
+the share of the way from \code{q0} to \code{qmax}, not of full value.
+The defaults \code{q0 = 0} and \code{qmax = 1} leave the factor unchanged.
+
+With the defaults \code{q0 = 0} and \code{qmax = 1}:
 \itemize{
 \item In the target-age and timescale forms, at \code{age = 0}: the
 factor is \code{0} -- no habitat value for brand-new land-use.
@@ -157,6 +179,9 @@ lu_discounted <- insights_discount(lu, age, target_age = 20, target = 0.95)
 lu_discounted_tau <- insights_discount(lu, age, tau = 20)
 # Smoothed-threshold form:
 lu_discounted_smooth <- insights_discount(lu, age, a50 = 10, k = 0.4)
+# Start at 0.1 and level off at 0.9 of full value:
+lu_discounted_bounded <- insights_discount(lu, age, tau = 20,
+                                           q0 = 0.1, qmax = 0.9)
 out1 <- insights_fraction(range = range, lu = lu)
 out2 <- insights_fraction(range = range, lu = lu_discounted)
 op <- graphics::par(mfrow = c(1, 2))

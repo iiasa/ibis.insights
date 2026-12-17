@@ -142,3 +142,9 @@ test_that('st_clamp input validation works', {
   # Non-scalar bounds should error
   expect_error(ibis.insights:::st_clamp(r, lower = c(0, 1), upper = 1))
 })
+
+# ---- relChangeSym ----
+test_that('relChangeSym handles a zero baseline without stopping', {
+  expect_equal(relChangeSym(c(0, 1, 0)), c(NA, 1, NA))
+  expect_equal(relChangeSym(c(2, 3)), c(0, 0.2))
+})

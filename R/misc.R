@@ -55,10 +55,11 @@ relChange <- function(v, fac = 100){
 #'         very different baseline areas is needed.
 #' }
 #'
-#' @param v A [`numeric`] vector with length greater than 1 and first element > 0.
+#' @param v A [`numeric`] vector with length greater than 1.
 #' @returns A [`numeric`] vector of symmetric relative differences, bounded in
-#'   \eqn{[-1, 1]}. Returns \code{NA} where the denominator
-#'   \eqn{x_t + x_0 = 0}.
+#'   \eqn{[-1, 1]} for non-negative inputs. Returns \code{NA} where the
+#'   denominator \eqn{x_t + x_0 = 0}; a zero baseline gives \code{1} for any
+#'   gain.
 #' @examples
 #' x <- c(20, 6, 2, 1, 15, 25)
 #' relChangeSym(x)
@@ -71,20 +72,6 @@ relChangeSym <- function(v) {
     length(v) > 1,
     is.numeric(v)
   )
-  assertthat::assert_that(
-    v[1] > 0,
-    msg = "Reference value (first element) must be > 0 for symmetric relative difference."
-  )
   denom <- v + v[1]
   ifelse(denom == 0, NA_real_, (v - v[1]) / denom)
-}
-
-assert_fnn_available <- function() {
-  if(!requireNamespace("FNN", quietly = TRUE)) {
-    stop(
-      "Package 'FNN' is required for stars grid warping. Please install it first.",
-      call. = FALSE
-    )
-  }
-  invisible(TRUE)
 }

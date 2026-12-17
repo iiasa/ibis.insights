@@ -380,3 +380,115 @@ test_that('insights_summary works with multi-layer stars', {
     regexp = "relative"
   )
 })
+
+# ---- Temporal inputs, grid alignment and NetCDF output ----
+test_that('temporal SpatRaster lu is summed per time step, not across time', {
+
+  skip_if_not_installed("terra")
+  suppressWarnings(requireNamespace("terra", quietly = TRUE))
+
+  range <- terra::rast(nrow = 3, ncol = 3, vals = 1, crs = "EPSG:4326")
+  # Two land-use classes for each of two years
+  lu <- terra::rast(nrow = 3, ncol = 3, nlyr = 4, crs = "EPSG:4326",
+                    vals = rep(c(0.1, 0.2, 0.3, 0.4), each = 9))
+  terra::time(lu, tstep = "years") <- c(2020, 2020, 2040, 2040)
+
+  out <- insights_fraction(range = range, lu = lu)
+  expect_equal(terra::nlyr(out), 2)
+  expect_equal(terra::time(out), c(2020, 2040))
+  expect_equal(unname(terra::global(out, "mean")[, 1]), c(0.3, 0.7))
+
+  area <- insights_area(range = range, lu = lu * 10)
+  expect_equal(terra::nlyr(area), 2)
+  expect_equal(unname(terra::global(area, "mean")[, 1]), c(3, 7))
+})
+
+test_that('stars inputs on grids that differ only in y are aligned', {
+
+  skip_if_not_installed("terra")
+  skip_if_not_installed("stars")
+  suppressWarnings(requireNamespace("terra", quietly = TRUE))
+  suppressWarnings(requireNamespace("stars", quietly = TRUE))
+
+  # Same x and resolution; land use covers more rows than the range.
+  range <- terra::rast(nrow = 17, ncol = 36, xmin = -180, xmax = 180,
+                       ymin = -90, ymax = 80, nlyr = 2, crs = "EPSG:4326",
+                       vals = stats::rbinom(17 * 36 * 2, 1, 0.5))
+  lu <- terra::rast(nrow = 18, ncol = 36, xmin = -180, xmax = 180,
+                    ymin = -90, ymax = 90, nlyr = 2, crs = "EPSG:4326",
+                    vals = stats::runif(18 * 36 * 2))
+  terra::time(range) <- terra::time(lu) <- as.Date(c("2020-01-01", "2040-01-01"))
+
+  out <- suppressMessages(
+    insights_fraction(stars::st_as_stars(range), stars::st_as_stars(lu))
+  )
+  expect_s3_class(out, "stars")
+  expect_equal(unname(dim(out)), c(36, 17, 2))
+  expected <- range * terra::crop(lu, range)
+  expect_equal(as.vector(terra::values(terra::rast(out[1]))),
+               as.vector(terra::values(expected)), ignore_attr = TRUE)
+})
+
+test_that('NetCDF output keeps the time axis', {
+
+  skip_if_not_installed("terra")
+  skip_if_not_installed("stars")
+  skip_if_not_installed("ncdf4")
+  suppressWarnings(requireNamespace("terra", quietly = TRUE))
+  suppressWarnings(requireNamespace("stars", quietly = TRUE))
+
+  range <- terra::rast(nrow = 4, ncol = 4, nlyr = 3, vals = 1, crs = "EPSG:4326")
+  terra::time(range, tstep = "years") <- c(2020, 2030, 2040)
+  lu <- terra::rast(nrow = 4, ncol = 4, vals = 0.5, crs = "EPSG:4326")
+
+  tf <- tempfile(fileext = ".nc")
+  on.exit(unlink(tf), add = TRUE)
+  expect_null(insights_fraction(stars::st_as_stars(range), lu, outfile = tf))
+
+  back <- terra::rast(tf)
+  expect_equal(terra::nlyr(back), 3)
+  expect_equal(terra::time(back), c(2020, 2030, 2040))
+})
+
+test_that('insights_summary works on stars with numeric-year time', {
+
+  skip_if_not_installed("terra")
+  skip_if_not_installed("stars")
+  suppressWarnings(requireNamespace("terra", quietly = TRUE))
+  suppressWarnings(requireNamespace("stars", quietly = TRUE))
+
+  r <- terra::rast(nrow = 3, ncol = 3, nlyr = 2, crs = "EPSG:4326",
+                   vals = rep(c(0.4, 0.2), each = 9))
+  s <- stars::st_set_dimensions(stars::st_as_stars(r), 3,
+                                values = c(2020, 2040), names = "time")
+  terra::time(r, tstep = "years") <- c(2020, 2040)
+
+  df_st <- insights_summary(s, toArea = FALSE)
+  df_r <- insights_summary(r, toArea = FALSE)
+  expect_equal(names(df_st), names(df_r))
+  expect_equal(df_st, df_r)
+  expect_equal(df_st$relative_change, c(0, -0.5))
+})
+
+test_that('stars inputs on one grid give the same result as SpatRaster inputs', {
+
+  skip_if_not_installed("terra")
+  skip_if_not_installed("stars")
+  suppressWarnings(requireNamespace("terra", quietly = TRUE))
+  suppressWarnings(requireNamespace("stars", quietly = TRUE))
+
+  range <- terra::rast(nrow = 5, ncol = 6, nlyr = 2, crs = "EPSG:4326",
+                       vals = stats::rbinom(60, 1, 0.5))
+  lu <- terra::rast(nrow = 5, ncol = 6, nlyr = 2, crs = "EPSG:4326",
+                    vals = stats::runif(60, 0, 1.2))
+  terra::time(range) <- terra::time(lu) <- as.Date(c("2020-01-01", "2040-01-01"))
+
+  out_st <- insights_fraction(stars::st_as_stars(range), stars::st_as_stars(lu),
+                              clamp = TRUE)
+  out_r <- insights_fraction(range, lu, clamp = TRUE)
+  expect_s3_class(out_st, "stars")
+  expect_equal(stars::st_get_dimension_values(out_st, "time"), terra::time(range))
+  expect_equal(as.vector(terra::values(as_time_rast(out_st))),
+               as.vector(terra::values(out_r)))
+  expect_error(insights_fraction(stars::st_as_stars(range), stars::st_as_stars(lu)))
+})

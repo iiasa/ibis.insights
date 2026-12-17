@@ -18,102 +18,120 @@ knitr::opts_chunk$set(
 )
 ```
 
-This article gives a first tour of the main `insights_*()` functions. The
-examples use the small rasters shipped with the package so they can be rendered
-by pkgdown without external downloads.
+InSiGHTS estimates how much **suitable habitat** a species has, and how that
+amount changes over time. It starts from where the species can live climatically
+(a *range* map or species distribution model) and keeps only the parts that are
+also covered by suitable *land use*. Optionally, further masks such as an
+elevation preference can be applied. For every grid cell:
 
-| Function | Use it when | Main output |
+$$
+\text{habitat} = \text{range} \times \min\Big(1, \sum_k \text{land use}_k\Big) \times \text{other masks}
+$$
+
+The result can then be summed into a total area and, for time series, turned
+into an index of change relative to the first time step.
+
+This article walks through the four main functions with the small rasters that
+ship with the package, so every example runs offline.
+
+| Function | Use it when | Returns |
 | --- | --- | --- |
-| `insights_fraction()` | Land-use, habitat, or condition layers are fractions or suitability weights in `[0, 1]`. | A refined suitability or area-of-habitat raster. |
-| `insights_area()` | Land-use or habitat layers are already expressed as area per cell. | A refined raster already in area units. |
-| `insights_discount()` | A habitat class should be discounted by an age or maturity layer. | A maturity-weighted version of the land-use layer. |
-| `insights_summary()` | Refined rasters need to be converted to totals or relative indicators. | A data frame of absolute area, relative change, or symmetric relative change. |
+| `insights_fraction()` | Land-use layers are **fractions** of each cell (values in `[0, 1]`). | Suitable habitat as a fraction of each cell. |
+| `insights_area()` | Land-use layers are already **areas** per cell (e.g. km²). | Suitable habitat in area units. |
+| `insights_discount()` | Newly established habitat should count less than mature habitat. | The land-use layer, down-weighted by habitat age. |
+| `insights_summary()` | You want totals or a change index from the refined rasters. | A table with one row per time step. |
 
 ```{r libraries, message = FALSE, warning = FALSE}
 library(ibis.insights)
 library(terra)
 library(stars)
+
+# Print result tables rounded to 3 decimals.
+show_table <- function(x) knitr::kable(x, digits = 3)
 ```
 
 ## Example inputs
 
-The current range example is a binary range layer. The land-use layers are stored
-as integer fractions from 0 to 10000, so we divide them by 10000 before passing
-them to `insights_fraction()`. The DEM example is already scaled to `[0, 1]` and
-is used here as a simple additional suitability mask.
+Three kinds of input are used throughout:
+
+* **Range** (`example_range.tif`): a binary map, 1 where the species can
+  occur and 0 elsewhere.
+* **Land use** (`Grassland.tif`, `Sparsely.vegetated.areas.tif`): the share
+  of each 10 × 10 km cell covered by each class. The files store shares as
+  integers from 0 to 10,000, so we divide by 10,000 to get fractions.
+  Both classes are treated as suitable habitat for this example species.
+* **Other mask** (`DEM.tif`): already a 0/1 layer, where 1 marks suitable
+  elevation. Any extra mask must be scaled to `[0, 1]` like this.
 
 ```{r load-data}
-range <- terra::rast(system.file(
-  "extdata/example_range.tif",
-  package = "ibis.insights",
-  mustWork = TRUE
-))
+extdata <- function(file) {
+  system.file("extdata", file, package = "ibis.insights", mustWork = TRUE)
+}
 
-grassland <- terra::rast(system.file(
-  "extdata/Grassland.tif",
-  package = "ibis.insights",
-  mustWork = TRUE
-)) / 10000
+range <- terra::rast(extdata("example_range.tif"))
 
-sparse_vegetation <- terra::rast(system.file(
-  "extdata/Sparsely.vegetated.areas.tif",
-  package = "ibis.insights",
-  mustWork = TRUE
-)) / 10000
-
-lu_fraction <- c(grassland, sparse_vegetation)
+lu_fraction <- c(
+  terra::rast(extdata("Grassland.tif")),
+  terra::rast(extdata("Sparsely.vegetated.areas.tif"))
+) / 10000
 names(lu_fraction) <- c("grassland", "sparse_vegetation")
 
-extra_suitability <- terra::rast(system.file(
-  "extdata/DEM.tif",
-  package = "ibis.insights",
-  mustWork = TRUE
-))
-names(extra_suitability) <- "extra_suitability"
+elevation_mask <- terra::rast(extdata("DEM.tif"))
+names(elevation_mask) <- "elevation_mask"
 ```
 
-```{r plot-inputs}
-op <- par(mfrow = c(2, 2), mar = c(2, 2, 3, 4))
-plot(range, main = "Range")
-plot(lu_fraction[[1]], main = "Grassland fraction")
-plot(lu_fraction[[2]], main = "Sparse vegetation fraction")
-plot(extra_suitability, main = "Additional suitability mask")
-par(op)
+All four maps share the same colour scale from 0 to 1.
+
+```{r plot-inputs, fig.height = 6}
+terra::plot(
+  c(range, lu_fraction, elevation_mask),
+  main = c("Range", "Grassland share", "Sparse vegetation share", "Elevation mask"),
+  range = c(0, 1), axes = FALSE
+)
 ```
 
-## Fractional land-use: `insights_fraction()`
+## Fractional land use: `insights_fraction()`
 
-Use `insights_fraction()` when the habitat or land-use input is a fraction,
-probability, or suitability weight. Multiple land-use layers are summed before
-they are applied to the range. `clamp = TRUE` caps the combined suitability at
-one when several suitable land-use classes overlap.
+`insights_fraction()` applies the equation above. The land-use classes are
+summed per cell; `clamp = TRUE` caps that sum at 1 so that overlapping classes
+cannot make a cell more than 100 % suitable. The elevation mask is passed with
+`other`.
 
 ```{r fraction-calc}
 aoh_fraction <- insights_fraction(
   range = range,
   lu = lu_fraction,
-  other = extra_suitability,
+  other = elevation_mask,
   clamp = TRUE
 )
 ```
 
+Each cell now holds the fraction of that cell that is suitable habitat. Outside
+the range every cell is 0, so from here on the maps zoom in on the range.
+
 ```{r fraction-plot}
-plot(aoh_fraction, main = "Fractional InSiGHTS output")
+# Bounding box of the cells where range == 1.
+range_extent <- terra::ext(terra::trim(terra::subst(range, 0, NA)))
+
+terra::plot(
+  terra::crop(aoh_fraction, range_extent),
+  main = "Suitable habitat (fraction of each cell)",
+  axes = FALSE
+)
 ```
 
-`insights_summary()` converts this fractional raster to area by multiplying by
-cell area, because `toArea = TRUE` by default.
+`insights_summary()` multiplies each fraction by the cell area and adds them
+up. With a single map and `relative = FALSE` it returns one total, in km².
 
 ```{r fraction-summary}
-insights_summary(aoh_fraction, relative = FALSE)
+show_table(insights_summary(aoh_fraction, relative = FALSE))
 ```
 
-## Areal land-use: `insights_area()`
+## Land use as area: `insights_area()`
 
-Use `insights_area()` when the land-use values are already in area units. In this
-example we convert the fractional land-use layers to square kilometres per cell
-with `terra::cellSize()`. Because the output is already in area units, summarize
-with `toArea = FALSE`.
+If your land-use layers are already areas (for example km² of grassland per
+cell), use `insights_area()` instead. Here we convert the fractions to km² with
+`terra::cellSize()` to show that both routes give the same answer.
 
 ```{r area-calc}
 cell_area_km2 <- terra::cellSize(lu_fraction[[1]], unit = "km")
@@ -122,159 +140,241 @@ lu_area_km2 <- lu_fraction * cell_area_km2
 aoh_area <- insights_area(
   range = range,
   lu = lu_area_km2,
-  other = extra_suitability
+  other = elevation_mask
 )
 ```
 
 ```{r area-plot}
-plot(aoh_area, main = "Areal InSiGHTS output (km2 per cell)")
+terra::plot(
+  terra::crop(aoh_area, range_extent),
+  main = "Suitable habitat (km² per cell)",
+  axes = FALSE
+)
 ```
+
+The output is already in km², so tell `insights_summary()` not to multiply by
+cell area again with `toArea = FALSE`. The `unit` column then reads `input`,
+meaning "the units of the input", here km².
 
 ```{r area-summary}
-insights_summary(aoh_area, toArea = FALSE, relative = FALSE)
+show_table(insights_summary(aoh_area, toArea = FALSE, relative = FALSE))
 ```
 
-## Maturity weighting: `insights_discount()`
+The total matches the fractional result above.
 
-Use `insights_discount()` before `insights_fraction()` or `insights_area()` when a
-habitat class should not count at full value immediately after it appears. The
-example below creates a simple dummy age layer for grassland. Real analyses
-should use an age or maturity layer for the same habitat class.
+## Habitat maturity: `insights_discount()`
+
+Newly created habitat, such as a young forest, does not offer the same value
+as mature habitat. `insights_discount()` multiplies a land-use layer by a
+**maturity factor** between 0 and 1 that grows with habitat age. Run it on the
+land-use layer *before* `insights_fraction()` or `insights_area()`.
+
+Three ways to describe the maturity curve are supported. Choose the one that
+matches the information you have:
+
+| Arguments | Meaning |
+| --- | --- |
+| `target_age`, `target` (default) | Habitat reaches `target` (e.g. 95 %) of its full value at `target_age`. |
+| `tau` | Time scale of an exponential approach: about 63 % of full value at age `tau`. |
+| `a50`, `k` | S-shaped curve: 50 % of full value at age `a50`; `k` sets how steep the step is. |
+
+To see the curves, we apply each form to a land-use value of 1 at ages from 0 to
+60 years, so the output equals the maturity factor itself.
+
+```{r discount-curves}
+ages <- 0:60
+age_layer <- terra::rast(nrows = 1, ncols = length(ages), vals = ages)
+full_habitat <- terra::rast(age_layer, vals = 1)
+
+maturity <- cbind(
+  target_age = terra::values(insights_discount(full_habitat, age_layer, target_age = 20, target = 0.95)),
+  tau = terra::values(insights_discount(full_habitat, age_layer, tau = 10)),
+  a50_k = terra::values(insights_discount(full_habitat, age_layer, a50 = 10, k = 0.4))
+)
+
+curve_cols <- c("#1F6E8C", "#E07A1F", "#5B8E3E")
+matplot(
+  ages, maturity,
+  type = "l", lty = 1, lwd = 2, col = curve_cols,
+  xlab = "Habitat age (years)", ylab = "Maturity factor",
+  main = "How habitat value grows with age"
+)
+abline(h = 0.95, v = 20, lty = 3, col = "grey50")
+legend(
+  "bottomright",
+  legend = c("target_age = 20, target = 0.95", "tau = 10", "a50 = 10, k = 0.4"),
+  col = curve_cols, lwd = 2, bty = "n"
+)
+```
+
+In a real analysis the age layer comes from land-use history, for example the
+years since a cell became grassland. The example data has no such layer, so we
+invent one: cells with more grassland are assumed to be older (up to 40 years).
+`age` and `target_age` must use the same time unit.
 
 ```{r discount-calc}
 grassland_age <- lu_fraction[["grassland"]] * 40
 names(grassland_age) <- "grassland_age_years"
 
-invisible(utils::capture.output({
-  grassland_discounted <- insights_discount(
-    lu = lu_fraction[["grassland"]],
-    age = grassland_age,
-    target_age = 20,
-    target = 0.95
-  )
-}))
-names(grassland_discounted) <- "grassland_discounted"
+grassland_discounted <- insights_discount(
+  lu = lu_fraction[["grassland"]],
+  age = grassland_age,
+  target_age = 20,
+  target = 0.95
+)
+```
 
+```{r discount-plot, fig.height = 3.2}
+terra::plot(
+  terra::crop(c(lu_fraction[["grassland"]], grassland_age, grassland_discounted), range_extent),
+  main = c("Grassland share", "Assumed age (years)", "Discounted grassland"),
+  nc = 3, axes = FALSE
+)
+```
+
+The discounted grassland then replaces the original layer in the usual
+InSiGHTS call.
+
+```{r discounted-aoh}
 lu_discounted <- c(grassland_discounted, lu_fraction[["sparse_vegetation"]])
-names(lu_discounted) <- c("grassland_discounted", "sparse_vegetation")
 
 aoh_discounted <- insights_fraction(
   range = range,
   lu = lu_discounted,
-  other = extra_suitability,
+  other = elevation_mask,
   clamp = TRUE
 )
 ```
 
-```{r discount-plot}
-op <- par(mfrow = c(1, 3), mar = c(2, 2, 3, 4))
-plot(lu_fraction[["grassland"]], main = "Original grassland")
-plot(grassland_age, main = "Dummy age layer")
-plot(grassland_discounted, main = "Discounted grassland")
-par(op)
+Both maps use the same colour scale, so darker cells in the right panel are
+habitat lost to the discount.
+
+```{r discounted-aoh-plot, fig.height = 3.6}
+max_value <- terra::global(aoh_fraction, "max", na.rm = TRUE)[[1]]
+terra::plot(
+  terra::crop(c(aoh_fraction, aoh_discounted), range_extent),
+  main = c("Without discount", "With grassland discount"),
+  range = c(0, max_value), axes = FALSE
+)
 ```
 
-```{r discounted-aoh-plot}
-op <- par(mfrow = c(1, 2), mar = c(2, 2, 3, 4))
-plot(aoh_fraction, main = "Without discount")
-plot(aoh_discounted, main = "With grassland discount")
-par(op)
-```
+Counting young grassland at reduced value lowers the total habitat area:
 
 ```{r discounted-summary}
-insights_summary(aoh_discounted, relative = FALSE)
+show_table(rbind(
+  "Without discount" = insights_summary(aoh_fraction, relative = FALSE),
+  "With grassland discount" = insights_summary(aoh_discounted, relative = FALSE)
+))
 ```
 
-## Indicators: `insights_summary()`
+## Indicators over time: `insights_summary()`
 
-With a single-layer raster, `insights_summary()` reports an absolute total. With
-multiple layers or time steps, it can also report change relative to the first
-time step. The standard relative change and symmetric relative change are both
-returned as fractions; the symmetric relative change is bounded in `[-1, 1]`.
+With several time steps, `insights_summary()` also reports how habitat changed
+relative to the first step. To make the numbers easy to check, we build a toy
+series in which habitat shrinks by 20 % and then by 40 % of its 2020 value.
+Time stamps are set with `terra::time()`.
 
 ```{r summary-series}
-aoh_series <- c(aoh_fraction, aoh_discounted, aoh_discounted * 0.8)
-names(aoh_series) <- c("baseline", "maturity_discount", "future_example")
+aoh_series <- c(aoh_fraction, aoh_fraction * 0.8, aoh_fraction * 0.6)
 terra::time(aoh_series, tstep = "years") <- c(2020, 2040, 2060)
-
-index_summary <- insights_summary(
-  aoh_series,
-  relative = TRUE,
-  symmetric = TRUE
-)
-index_summary
 ```
 
-```{r summary-plot}
-plot(
-  index_summary$time,
-  index_summary$relative_change,
-  type = "b",
-  pch = 19,
-  xlab = "Year",
-  ylab = "Relative change",
-  main = "InSiGHTS index relative to 2020"
-)
-abline(h = 0, lty = 2, col = "grey50")
+With `relative = FALSE` you get the total habitat area for each year:
+
+```{r summary-absolute}
+show_table(insights_summary(aoh_series, relative = FALSE))
 ```
 
-## Temporal scenario example
+With `relative = TRUE` (the default) the table describes change from the first
+year instead. Note that `suitability` then holds the **difference** in km² from
+2020, not the total.
 
-The package also ships a small temporal scenario for *Bombina bombina*. This is a
-`stars` object with a time dimension and an `ensemble_threshold` attribute. It
-is useful for demonstrating how the `insights_*()` functions handle temporal
-range inputs.
+```{r summary-relative}
+show_table(insights_summary(aoh_series, relative = TRUE, symmetric = TRUE))
+```
+
+The two index columns are fractions, so `-0.2` means a 20 % loss:
+
+* `relative_change` is $(x_t - x_0) / x_0$: the familiar percentage change,
+  here exactly `-0.2` and `-0.4`.
+* `relative_change_sym` (added with `symmetric = TRUE`) is
+  $(x_t - x_0) / (x_t + x_0)$. It always stays between -1 and 1, and treats
+  gains and losses alike: halving habitat (100 → 50) gives -0.33, and doubling
+  it back (50 → 100) gives +0.33. The ordinary relative change gives -0.5 and
+  +1 for the same two steps. Prefer it when baseline areas are small or when
+  comparing many species.
+
+The same calculations are available for any numeric vector as `relChange()`
+and `relChangeSym()`.
+
+## A real time series: *Bombina bombina*
+
+The package also ships a projected range of the fire-bellied toad
+(*Bombina bombina*) under the SSP1-2.6 climate scenario, from 2015 to 2095 in
+10-year steps. It is a `stars` object; we use its `ensemble_threshold`
+attribute, a binary range map for each time step.
 
 ```{r temporal-data}
-bombina_range <- stars::read_mdim(system.file(
-  "extdata/Bombina_bombina__ssp126.nc",
-  package = "ibis.insights",
-  mustWork = TRUE
-))
-bombina_range <- split(bombina_range)
-bombina_range <- bombina_range["ensemble_threshold"]
+bombina_range <- stars::read_mdim(extdata("Bombina_bombina__ssp126.nc"))
+bombina_range <- split(bombina_range)["ensemble_threshold"]
+bombina_range
 ```
+
+We combine it with today's land use, held constant over time, so any change
+in habitat comes from the shifting climatic range alone. The range is on a
+0.5° longitude/latitude grid while the land-use maps are on a 10 km projected
+grid. `insights_fraction()` reprojects and resamples the land use to the range
+grid automatically, and says so in a message.
 
 ```{r temporal-calc}
-invisible(utils::capture.output({
-  bombina_aoh <- suppressMessages(insights_fraction(
-    range = bombina_range,
-    lu = lu_fraction,
-    clamp = TRUE
-  ))
-}))
-
-bombina_summary <- insights_summary(
-  bombina_aoh,
-  relative = TRUE,
-  symmetric = TRUE
-)
-bombina_summary
-```
-
-```{r temporal-plot}
-bombina_aoh_raster <- terra::rast(bombina_aoh)
-terra::time(bombina_aoh_raster) <- stars::st_get_dimension_values(
-  bombina_aoh,
-  "time"
+bombina_aoh <- insights_fraction(
+  range = bombina_range,
+  lu = lu_fraction,
+  clamp = TRUE
 )
 
-op <- par(mfrow = c(1, 3), mar = c(2, 2, 3, 4))
-plot(bombina_aoh_raster[[1]], main = "2015")
-plot(bombina_aoh_raster[[5]], main = "2055")
-plot(bombina_aoh_raster[[9]], main = "2095")
-par(op)
+bombina_summary <- insights_summary(bombina_aoh, relative = TRUE, symmetric = TRUE)
+show_table(bombina_summary)
 ```
+
+Maps of four of the nine time steps, zoomed in on central and eastern Europe
+(0–41° E, 40–60° N) and drawn on a shared colour scale:
+
+```{r temporal-plot, fig.height = 5}
+bombina_maps <- terra::crop(terra::rast(bombina_aoh), terra::ext(0, 41, 40, 60))
+bombina_years <- lubridate::year(stars::st_get_dimension_values(bombina_aoh, "time"))
+max_value <- max(terra::global(bombina_maps, "max", na.rm = TRUE))
+
+shown <- c(1, 4, 7, 9)
+terra::plot(
+  bombina_maps[[shown]],
+  main = bombina_years[shown],
+  range = c(0, max_value),
+  nc = 2, axes = FALSE
+)
+```
+
+The index shows a gradual loss of habitat. Both measures agree on the
+direction; the symmetric version is smaller in magnitude for losses, as
+explained above.
 
 ```{r temporal-index-plot}
-plot(
-  as.Date(bombina_summary$time),
-  bombina_summary$relative_change,
-  type = "b",
-  pch = 19,
-  xlab = "Year",
-  ylab = "Relative change",
-  main = "Temporal InSiGHTS index"
+index_cols <- c("#1F6E8C", "#E07A1F")
+matplot(
+  as.integer(bombina_years),
+  bombina_summary[, c("relative_change", "relative_change_sym")] * 100,
+  type = "b", pch = 19, lty = 1, col = index_cols,
+  xlab = "Year", ylab = "Change in habitat since 2015 (%)",
+  main = "Bombina bombina habitat under SSP1-2.6"
 )
 abline(h = 0, lty = 2, col = "grey50")
+legend(
+  "bottomleft",
+  legend = c("Relative change", "Symmetric relative change"),
+  col = index_cols, pch = 19, bty = "n"
+)
 ```
+
+To write results to disk instead of returning them, pass a file name with
+`outfile`. `SpatRaster` results are written as GeoTIFF and `stars` results as
+NetCDF, which keeps the time axis (this needs the **ncdf4** package).

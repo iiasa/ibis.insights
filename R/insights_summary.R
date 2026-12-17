@@ -7,6 +7,8 @@
 #'
 #' @param obj A [`SpatRaster`] or temporal [`stars`] object with the
 #' applied InSiGHTS outputs from \code{insights_fraction} or \code{insights_area}.
+#' A [`stars`] object must have a single attribute; its \code{time} (or
+#' \code{Time}) dimension may hold dates, years, or CF-style time units.
 #' If the number of layers is greater than 1, the parameter \code{"relative"}
 #' might be applied.
 #' @param toArea A [`logical`] flag whether fractional suitable habitat should
@@ -30,9 +32,23 @@
 #' This metric is bounded in \eqn{[-1, 1]} and is preferred over the standard relative
 #' change when the baseline habitat area \eqn{x_0} is small (causing the standard
 #' metric to become arbitrarily large), or when a bounded, symmetric index is needed
-#' for cross-species comparisons. Requires the baseline suitability (\eqn{x_0}) to be
-#' positive.
-#' @returns A [`data.frame`] with area estimates or the respective indicator.
+#' for cross-species comparisons. It is \code{1} for any gain from a zero
+#' baseline and \code{NA} where both \eqn{x_t} and \eqn{x_0} are zero.
+#' @returns A [`data.frame`] with one row per layer (time step) and the columns:
+#' \itemize{
+#'   \item \code{time}: the time stamp of the layer (\code{NA} if none is set).
+#'   \item \code{suitability}: the suitable habitat summarized with \code{fun}.
+#'     \strong{With \code{relative = TRUE} and more than one time step, this is
+#'     the difference from the first time step} (\eqn{x_t - x_0}), not the
+#'     absolute value. Use \code{relative = FALSE} for absolute values.
+#'   \item \code{unit}: \code{"km2"} if values were multiplied by cell area,
+#'     otherwise \code{"input"} (the units of \code{obj}).
+#'   \item \code{relative_change}: \eqn{(x_t - x_0) / x_0}, only with
+#'     \code{relative = TRUE} and more than one time step. \code{NA} (with a
+#'     warning) when \eqn{x_0 = 0}.
+#'   \item \code{relative_change_sym}: \eqn{(x_t - x_0) / (x_t + x_0)}, only
+#'     with \code{symmetric = TRUE}.
+#' }
 #' @author Martin Jung
 #' @examples
 #' require(terra)
@@ -157,91 +173,14 @@ methods::setMethod(
       is.logical(symmetric)
     )
 
-    # Match summary function
-    fun <- match.arg(fun, c('sum', 'min', 'max', 'mean', 'median'), several.ok = FALSE)
-
     # Basic checks on input
     assertthat::assert_that(length(obj)==1,
                             msg = "Multiple scenario attributes found?")
     assertthat::assert_that(!is.na(sf::st_crs(obj)),
                             msg = "Scenario not correctly projected.")
 
-    # --- #
-    # Get the scenario predictions and from there the thresholds
-    time <- stars::st_get_dimension_values(obj, which = 3) # Assuming band 3 is the time dimension
-    already_area <- max(obj[[1]], na.rm = TRUE) > 1
-
-    new <- obj |> terra::rast()
-    terra::time(new) <- time
-
-    # Apply area correction if set
-    if(toArea){
-      if(already_area){
-        warning(
-          "Input values exceed 1; treating them as already in area units and skipping cell-area multiplication. Use toArea = FALSE to silence this warning."
-        )
-        ar_unit <- "input"
-      } else {
-        # Calculate the cell area in km2 on the raster representation used below.
-        ar <- terra::cellSize(new[[1]], unit = "km")
-        new <- new * ar
-        terra::time(new) <- time
-        ar_unit <- "km2"
-      }
-    } else {
-      ar_unit <- "input"
-    }
-    assertthat::assert_that(ibis.iSDM::is.Raster(new))
-    names(new) <- rep(names(obj), terra::nlyr(new))
-
-    # Convert to the scenarios to a data.frame
-    df <- stars:::as.data.frame.stars(stars::st_as_stars(new)) |>
-      (\(.) subset(., stats::complete.cases(.)))()
-    # Rename
-    names(df)[3:4] <- c("band", "area")
-    # --- #
-    # Now calculate from this data.frame several metrics related to the area and change in area
-    cell_key <- paste(df$x, df$y, sep = "\r")
-    df$id <- match(cell_key, unique(cell_key))
-    df <- df[, setdiff(names(df), c("x", "y")), drop = FALSE]
-    df$area[is.na(df$area)] <- 0
-    df <- df[order(df$id, df$band), , drop = FALSE]
-
-    # --- #
-    # Summarize
-    func <- switch (fun,
-      "sum" = sum,
-      "min" = min, "max" = max,
-      "mean" = mean, "median" = stats::median
-    )
-    results <- stats::aggregate(
-      list(suitability = df$area),
-      by = list(band = df$band),
-      FUN = func,
-      na.rm = TRUE
-    )
-    if(length(time) == nrow(results)){
-      results$time <- time
-    } else {
-      results$time <- results$band
-    }
-    results <- results[, c("time", setdiff(names(results), "time"))]
-    results$unit <- ar_unit
-
-    # Validate symmetric option
-    if(symmetric) assertthat::assert_that(relative,
-                                          msg = "symmetric = TRUE requires relative = TRUE.")
-
-    # Relative conversion if set
-    if(relative && nrow(results)>1){
-      results$relative_change <- relChange(results$suitability, fac = 1)
-      if(symmetric) results$relative_change_sym <- relChangeSym(results$suitability)
-      results$suitability <- results$suitability - results$suitability[1]
-    }
-
-    assertthat::assert_that(is.data.frame(results),
-                            nrow(results)>=1)
-    return(results)
-
+    # Summarize on the terra representation (time stamps preserved).
+    insights_summary(as_time_rast(obj, "obj"), toArea = toArea, fun = fun,
+                     relative = relative, symmetric = symmetric)
   }
 )

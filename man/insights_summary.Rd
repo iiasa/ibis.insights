@@ -21,6 +21,8 @@ insights_summary(
 \arguments{
 \item{obj}{A \code{\link[terra:SpatRaster]{SpatRaster}} or temporal \code{\link{stars}} object with the
 applied InSiGHTS outputs from \code{insights_fraction} or \code{insights_area}.
+A \code{\link{stars}} object must have a single attribute; its \code{time} (or
+\code{Time}) dimension may hold dates, years, or CF-style time units.
 If the number of layers is greater than 1, the parameter \code{"relative"}
 might be applied.}
 
@@ -38,7 +40,21 @@ Currently supported are \code{'sum'}, \code{'min'}, \code{'max'}, \code{'median'
 difference (Default: \code{FALSE}). Requires \code{relative = TRUE}.}
 }
 \value{
-A \code{\link{data.frame}} with area estimates or the respective indicator.
+A \code{\link{data.frame}} with one row per layer (time step) and the columns:
+\itemize{
+\item \code{time}: the time stamp of the layer (\code{NA} if none is set).
+\item \code{suitability}: the suitable habitat summarized with \code{fun}.
+\strong{With \code{relative = TRUE} and more than one time step, this is
+the difference from the first time step} (\eqn{x_t - x_0}), not the
+absolute value. Use \code{relative = FALSE} for absolute values.
+\item \code{unit}: \code{"km2"} if values were multiplied by cell area,
+otherwise \code{"input"} (the units of \code{obj}).
+\item \code{relative_change}: \eqn{(x_t - x_0) / x_0}, only with
+\code{relative = TRUE} and more than one time step. \code{NA} (with a
+warning) when \eqn{x_0 = 0}.
+\item \code{relative_change_sym}: \eqn{(x_t - x_0) / (x_t + x_0)}, only
+with \code{symmetric = TRUE}.
+}
 }
 \description{
 This function handily summarizes the suitable habitat for a given species or
@@ -57,8 +73,8 @@ an additional column \code{relative_change_sym}:
 This metric is bounded in \eqn{[-1, 1]} and is preferred over the standard relative
 change when the baseline habitat area \eqn{x_0} is small (causing the standard
 metric to become arbitrarily large), or when a bounded, symmetric index is needed
-for cross-species comparisons. Requires the baseline suitability (\eqn{x_0}) to be
-positive.
+for cross-species comparisons. It is \code{1} for any gain from a zero
+baseline and \code{NA} where both \eqn{x_t} and \eqn{x_0} are zero.
 }
 \examples{
 require(terra)

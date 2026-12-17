@@ -127,6 +127,32 @@ test_that('insights_discount smoothed threshold is 0.5 at a50', {
   expect_equal(as.numeric(terra::values(out)[1, 1]), 0.3, tolerance = 1e-10)
 })
 
+test_that('insights_discount q0 and qmax rescale the factor', {
+
+  skip_if_not_installed("terra")
+  suppressWarnings(requireNamespace("terra", quietly = TRUE))
+
+  lu <- terra::rast(nrow = 1, ncol = 3, vals = 0.6)
+  age <- terra::rast(nrow = 1, ncol = 3, vals = c(0, 5, 1000))
+  terra::crs(lu) <- terra::crs(age) <- "EPSG:4326"
+
+  out <- insights_discount(lu, age, tau = 10, q0 = 0.1, qmax = 0.9)
+  expected <- 0.6 * (0.1 + 0.8 * (1 - exp(-c(0, 5, 1000) / 10)))
+  expect_equal(as.numeric(terra::values(out)), expected, tolerance = 1e-10)
+
+  # Defaults leave the factor unchanged
+  expect_equal(
+    terra::values(insights_discount(lu, age, tau = 10, q0 = 0, qmax = 1)),
+    terra::values(insights_discount(lu, age, tau = 10))
+  )
+
+  # Invalid bounds
+  expect_error(insights_discount(lu, age, q0 = -0.1))
+  expect_error(insights_discount(lu, age, qmax = 0))
+  expect_error(insights_discount(lu, age, qmax = 1.1))
+  expect_error(insights_discount(lu, age, q0 = 0.6, qmax = 0.5))
+})
+
 test_that('insights_discount at age=0 gives zero', {
 
   skip_if_not_installed("terra")

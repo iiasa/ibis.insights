@@ -61,6 +61,19 @@
 #' \code{target} are ignored. The \code{tau} and smoothed-threshold
 #' parameterizations are mutually exclusive.
 #'
+#' \strong{Starting value and ceiling}: in all three forms the maturity factor
+#' \eqn{Q} can be rescaled to start at \code{q0} and level off at \code{qmax}:
+#'
+#' \deqn{Q^* = q_0 + (q_{max} - q_0) \times Q}{Q* = q0 + (qmax - q0) * Q}
+#'
+#' \code{q0} is the value new habitat already provides (e.g. restored sites
+#' often start at around a tenth of reference value), and \code{qmax} the
+#' share of reference value that is eventually reached (restored sites often
+#' stay below reference). With \code{q0} and \code{qmax}, \code{target} is
+#' the share of the way from \code{q0} to \code{qmax}, not of full value.
+#' The defaults \code{q0 = 0} and \code{qmax = 1} leave the factor unchanged.
+#'
+#' With the defaults \code{q0 = 0} and \code{qmax = 1}:
 #' \itemize{
 #'   \item In the target-age and timescale forms, at \code{age = 0}: the
 #'     factor is \code{0} -- no habitat value for brand-new land-use.
@@ -95,6 +108,11 @@
 #' @param k Optional single positive [`numeric`] slope or steepness parameter
 #'   for the smoothed-threshold parameterization. Must be supplied together with
 #'   \code{a50}.
+#' @param q0 A single [`numeric`] in \code{[0, qmax]}: the starting value of the
+#'   maturity factor (lower asymptote in the smoothed-threshold form).
+#'   Default: \code{0}.
+#' @param qmax A single [`numeric`] in \code{(0, 1]}: the ceiling of the
+#'   maturity factor reached at high age. Default: \code{1}.
 #' @returns A discounted version of \code{lu} in the same format as the input.
 #' @author Martin Jung
 #' @importClassesFrom terra SpatRaster
@@ -124,6 +142,9 @@
 #' lu_discounted_tau <- insights_discount(lu, age, tau = 20)
 #' # Smoothed-threshold form:
 #' lu_discounted_smooth <- insights_discount(lu, age, a50 = 10, k = 0.4)
+#' # Start at 0.1 and level off at 0.9 of full value:
+#' lu_discounted_bounded <- insights_discount(lu, age, tau = 20,
+#'                                            q0 = 0.1, qmax = 0.9)
 #' out1 <- insights_fraction(range = range, lu = lu)
 #' out2 <- insights_fraction(range = range, lu = lu_discounted)
 #' op <- graphics::par(mfrow = c(1, 2))
@@ -142,362 +163,137 @@ methods::setGeneric(
   "insights_discount",
   signature = methods::signature("lu", "age"),
   function(lu, age, target_age = 20, target = 0.95, tau = NULL,
-           a50 = NULL, k = NULL) {
+           a50 = NULL, k = NULL, q0 = 0, qmax = 1) {
     standardGeneric("insights_discount")
   })
+
+# Maturity factor in [q0, qmax] for each age cell, for the chosen
+# parameterization. Validates the parameters first.
+maturity_factor <- function(age, target_age, target, tau, a50, k,
+                            q0 = 0, qmax = 1) {
+  assertthat::assert_that(
+    is.numeric(q0), length(q0) == 1, is.finite(q0),
+    is.numeric(qmax), length(qmax) == 1, is.finite(qmax),
+    q0 >= 0, qmax > 0, qmax <= 1, q0 <= qmax,
+    msg = "q0 and qmax must satisfy 0 <= q0 <= qmax <= 1 and qmax > 0!"
+  )
+  q0 + (qmax - q0) * maturity_curve(age, target_age, target, tau, a50, k)
+}
+
+# Unscaled maturity curve in [0, 1] for the chosen parameterization.
+maturity_curve <- function(age, target_age, target, tau, a50, k) {
+  assertthat::assert_that(
+    is.null(tau) || is.null(a50),
+    msg = "Use either tau or a50/k, not both!"
+  )
+  assertthat::assert_that(
+    is.null(a50) == is.null(k),
+    msg = "Both a50 and k must be supplied for smoothed threshold!"
+  )
+  if(!is.null(tau)) {
+    assertthat::assert_that(
+      is.numeric(tau), length(tau) == 1, is.finite(tau), tau > 0
+    )
+    return(1 - exp(-age / tau))
+  }
+  if(!is.null(a50)) {
+    assertthat::assert_that(
+      is.numeric(a50), length(a50) == 1, is.finite(a50), a50 >= 0,
+      is.numeric(k), length(k) == 1, is.finite(k), k > 0
+    )
+    return(1 / (1 + exp(-k * (age - a50))))
+  }
+  assertthat::assert_that(
+    is.numeric(target_age), length(target_age) == 1, is.finite(target_age),
+    target_age > 0,
+    is.numeric(target), length(target) == 1, is.finite(target),
+    target > 0, target < 1
+  )
+  discount <- 1 - (1 - target)^(1 / target_age)
+  1 - (1 - discount)^age
+}
 
 #' @name insights_discount
 #' @rdname insights_discount
 #' @aliases insights_discount,SpatRaster,SpatRaster-method
-#' @usage \S4method{insights_discount}{SpatRaster,SpatRaster}(lu,age,target_age,target,tau,a50,k)
+#' @usage \S4method{insights_discount}{SpatRaster,SpatRaster}(lu,age,target_age,target,tau,a50,k,q0,qmax)
 methods::setMethod(
   "insights_discount",
   methods::signature(lu = "SpatRaster", age = "SpatRaster"),
   function(lu, age, target_age = 20, target = 0.95, tau = NULL,
-           a50 = NULL, k = NULL) {
-    assertthat::assert_that(
-      ibis.iSDM::is.Raster(lu),
-      ibis.iSDM::is.Raster(age)
-    )
-    assertthat::assert_that(
-      is.null(tau) || is.null(a50),
-      msg = "Use either tau or a50/k, not both!"
-    )
-    assertthat::assert_that(
-      is.null(a50) == is.null(k),
-      msg = "Both a50 and k must be supplied for smoothed threshold!"
-    )
-    if(!is.null(tau)) {
-      assertthat::assert_that(
-        is.numeric(tau),
-        length(tau) == 1,
-        is.finite(tau),
-        tau > 0
-      )
-    } else if(!is.null(a50)) {
-      assertthat::assert_that(
-        is.numeric(a50),
-        length(a50) == 1,
-        is.finite(a50),
-        a50 >= 0,
-        is.numeric(k),
-        length(k) == 1,
-        is.finite(k),
-        k > 0
-      )
-    } else {
-      assertthat::assert_that(
-        is.numeric(target_age),
-        length(target_age) == 1,
-        is.finite(target_age),
-        target_age > 0,
-        is.numeric(target),
-        length(target) == 1,
-        is.finite(target),
-        target > 0,
-        target < 1
-      )
-    }
-
-    # Check that age values are non-negative
-    rr <- terra::global(age, "range", na.rm = TRUE)
-    assertthat::assert_that(all(rr[["min"]] >= 0),
-                            msg = "Age values must be >= 0!")
-    rm(rr)
-
-    # Check that lu and age have the same number of layers
+           a50 = NULL, k = NULL, q0 = 0, qmax = 1) {
+    check_bounds(age, 0, Inf, "Age values must be >= 0!")
     assertthat::assert_that(
       terra::nlyr(lu) == terra::nlyr(age),
       msg = "lu and age must have the same number of layers!"
     )
+    age <- align_to(age, lu, "age layer(s)")
 
-    # Ensure that lu and age are comparable (CRS and geometry)
-    if(!(terra::same.crs(lu, age) && terra::compareGeom(lu, age, stopOnError = FALSE))) {
-      if(!terra::same.crs(lu, age)) {
-        ibis.iSDM:::myLog("Preparation", "yellow", "Reprojecting age layer to lu crs.")
-        age <- terra::project(age, terra::crs(lu))
-      }
-      if(!terra::compareGeom(lu, age, stopOnError = FALSE)) {
-        ibis.iSDM:::myLog("Preparation", "yellow", "Cropping and resampling age layer(s) to lu.")
-        age <- terra::crop(age, lu)
-        age <- terra::resample(age, lu, method = "average", threads = TRUE)
-      }
-    }
-
-    # --- #
-    # Apply calibrated maturity factor.
-    if(is.null(tau) && is.null(a50)) {
-      discount <- 1 - (1 - target)^(1 / target_age)
-    }
-    n <- terra::nlyr(lu)
-    pb <- utils::txtProgressBar(min = 0, max = n, style = 3)
-    out <- terra::rast()
-    for(i in seq_len(n)) {
-      if(!is.null(tau)) {
-        factor <- 1 - exp(-age[[i]] / tau)
-      } else if(!is.null(a50)) {
-        factor <- 1 / (1 + exp(-k * (age[[i]] - a50)))
-      } else {
-        factor <- 1 - (1 - discount) ^ age[[i]]
-      }
-      discounted <- lu[[i]] * factor
-      suppressWarnings(out <- c(out, discounted))
-      utils::setTxtProgressBar(pb, i)
-    }
-    close(pb)
+    # Layer i of lu is discounted by layer i of age.
+    out <- lu * maturity_factor(age, target_age, target, tau, a50, k,
+                                q0, qmax)
 
     # Preserve names and time attributes from original
     names(out) <- names(lu)
-    terra::time(out) <- terra::time(lu)
-
-    return(out)
+    if(has_time(lu)) out <- copy_time(out, lu)
+    out
   }
 )
+
+# Shared body of the methods with a stars input: convert to terra, repeat a
+# static age layer over the time steps of lu (or align temporal ages), apply
+# the SpatRaster method, and convert back to stars if lu was stars.
+discount_via_terra <- function(lu, age, target_age = 20, target = 0.95,
+                               tau = NULL, a50 = NULL, k = NULL,
+                               q0 = 0, qmax = 1) {
+  lu_r <- as_time_rast(lu, "lu")
+  # Several stars attributes are land-use classes: sum them per time step.
+  if(inherits(lu, "stars") && length(lu) > 1) lu_r <- collapse_layers(lu_r)
+  age_r <- as_time_rast(age, "age")
+
+  n <- terra::nlyr(lu_r)
+  if(terra::nlyr(age_r) == 1 && n > 1) {
+    age_r <- rep(age_r, n)
+    if(has_time(lu_r)) age_r <- copy_time(age_r, lu_r)
+  } else if(has_time(age_r) && has_time(lu_r) &&
+            !identical(as.character(terra::time(age_r)),
+                       as.character(terra::time(lu_r)))) {
+    age_r <- align_temporal(age_r, lu_r)
+  }
+
+  out <- insights_discount(lu_r, age_r, target_age = target_age,
+                           target = target, tau = tau, a50 = a50, k = k,
+                           q0 = q0, qmax = qmax)
+  if(!inherits(lu, "stars")) return(out)
+  as_stars_like(out, lu, name = if(length(lu) == 1) names(lu) else "lu")
+}
 
 #' @name insights_discount
 #' @rdname insights_discount
 #' @aliases insights_discount,SpatRaster,stars-method
-#' @usage \S4method{insights_discount}{SpatRaster,stars}(lu,age,target_age,target,tau,a50,k)
+#' @usage \S4method{insights_discount}{SpatRaster,stars}(lu,age,target_age,target,tau,a50,k,q0,qmax)
 methods::setMethod(
   "insights_discount",
   methods::signature(lu = "SpatRaster", age = "stars"),
-  function(lu, age, target_age = 20, target = 0.95, tau = NULL,
-           a50 = NULL, k = NULL) {
-    # Convert stars age to SpatRaster and delegate
-    age <- terra::rast(age)
-    insights_discount(
-      lu = lu,
-      age = age,
-      target_age = target_age,
-      target = target,
-      tau = tau,
-      a50 = a50,
-      k = k
-    )
-  }
+  discount_via_terra
 )
 
 #' @name insights_discount
 #' @rdname insights_discount
 #' @aliases insights_discount,stars,SpatRaster-method
-#' @usage \S4method{insights_discount}{stars,SpatRaster}(lu,age,target_age,target,tau,a50,k)
+#' @usage \S4method{insights_discount}{stars,SpatRaster}(lu,age,target_age,target,tau,a50,k,q0,qmax)
 methods::setMethod(
   "insights_discount",
   methods::signature(lu = "stars", age = "SpatRaster"),
-  function(lu, age, target_age = 20, target = 0.95, tau = NULL,
-           a50 = NULL, k = NULL) {
-    # Convert stars lu to SpatRaster, apply discount, convert back
-    assertthat::assert_that(
-      inherits(lu, "stars"),
-      ibis.iSDM::is.Raster(age)
-    )
-
-    lu_dims <- stars::st_dimensions(lu)
-    lu_time_dim <- which(names(lu_dims) %in% c("time", "Time"))
-    if(length(lu_time_dim) == 1) {
-      names(lu_dims)[lu_time_dim] <- "time"
-      stars::st_dimensions(lu) <- lu_dims
-      age_time <- terra::time(age)
-      age_has_time <- terra::nlyr(age) > 1 &&
-        length(age_time) == terra::nlyr(age) &&
-        any(!is.na(age_time))
-
-      if(!age_has_time) {
-        if(terra::nlyr(age) != 1) {
-          stop(
-            "Static age layers for scenario discounting must have exactly one layer.",
-            call. = FALSE
-          )
-        }
-        target_time <- stars::st_get_dimension_values(lu, "time")
-        age <- do.call(c, rep(list(age), length(target_time)))
-        if(inherits(target_time, "Date") || inherits(target_time, "POSIXt")) {
-          terra::time(age) <- target_time
-        } else {
-          terra::time(age, tstep = "years") <- as.integer(as.numeric(target_time))
-        }
-      }
-    }
-
-    # Convert lu to SpatRaster
-    lu_rast <- terra::rast(lu)
-    out_rast <- insights_discount(
-      lu = lu_rast,
-      age = age,
-      target_age = target_age,
-      target = target,
-      tau = tau,
-      a50 = a50,
-      k = k
-    )
-
-    # Convert back to stars preserving dimensions
-    proj <- stars::st_as_stars(out_rast, crs = sf::st_crs(lu))
-    if(length(stars::st_dimensions(lu)) >= 3) {
-      out_dims <- stars::st_dimensions(proj)
-      names(out_dims)[3] <- "time"
-      out_dims$time <- stars::st_dimensions(lu)[[3]]
-      stars::st_dimensions(proj) <- out_dims
-    }
-    return(proj)
-  }
+  discount_via_terra
 )
 
 #' @name insights_discount
 #' @rdname insights_discount
 #' @aliases insights_discount,stars,stars-method
-#' @usage \S4method{insights_discount}{stars,stars}(lu,age,target_age,target,tau,a50,k)
+#' @usage \S4method{insights_discount}{stars,stars}(lu,age,target_age,target,tau,a50,k,q0,qmax)
 methods::setMethod(
   "insights_discount",
   methods::signature(lu = "stars", age = "stars"),
-  function(lu, age, target_age = 20, target = 0.95, tau = NULL,
-           a50 = NULL, k = NULL) {
-    assertthat::assert_that(
-      inherits(lu, "stars"),
-      inherits(age, "stars")
-    )
-    assertthat::assert_that(
-      is.null(tau) || is.null(a50),
-      msg = "Use either tau or a50/k, not both!"
-    )
-    assertthat::assert_that(
-      is.null(a50) == is.null(k),
-      msg = "Both a50 and k must be supplied for smoothed threshold!"
-    )
-    if(!is.null(tau)) {
-      assertthat::assert_that(
-        is.numeric(tau),
-        length(tau) == 1,
-        is.finite(tau),
-        tau > 0
-      )
-    } else if(!is.null(a50)) {
-      assertthat::assert_that(
-        is.numeric(a50),
-        length(a50) == 1,
-        is.finite(a50),
-        a50 >= 0,
-        is.numeric(k),
-        length(k) == 1,
-        is.finite(k),
-        k > 0
-      )
-    } else {
-      assertthat::assert_that(
-        is.numeric(target_age),
-        length(target_age) == 1,
-        is.finite(target_age),
-        target_age > 0,
-        is.numeric(target),
-        length(target) == 1,
-        is.finite(target),
-        target > 0,
-        target < 1
-      )
-    }
-
-    # Check that stars lu has a time dimension
-    assertthat::assert_that(
-      length(stars::st_dimensions(lu)) >= 3,
-      any(c("Time", "time") %in% names(stars::st_dimensions(lu))),
-      msg = "No dimension with name \"time\" found in land-use time series!"
-    )
-    dims <- stars::st_dimensions(lu)
-    names(dims)[3] <- "time"
-    stars::st_dimensions(lu) <- dims
-    times <- stars::st_get_dimension_values(lu, "time")
-
-    age_dims_initial <- stars::st_dimensions(age)
-    if(!any(c("Time", "time") %in% names(age_dims_initial))) {
-      if(length(age_dims_initial) > 2) {
-        stop("age has extra dimensions but no time or Time dimension.",
-             call. = FALSE)
-      }
-      age_raster <- terra::rast(age)
-      if(terra::nlyr(age_raster) != 1) {
-        stop(
-          "Static age layers for scenario discounting must have exactly one layer.",
-          call. = FALSE
-        )
-      }
-      age <- do.call(c, rep(list(age_raster), length(times)))
-      if(inherits(times, "Date") || inherits(times, "POSIXt")) {
-        terra::time(age) <- times
-      } else {
-        terra::time(age, tstep = "years") <- as.integer(as.numeric(times))
-      }
-      return(insights_discount(
-        lu = lu,
-        age = age,
-        target_age = target_age,
-        target = target,
-        tau = tau,
-        a50 = a50,
-        k = k
-      ))
-    }
-
-    # Check that stars age has a time dimension
-    assertthat::assert_that(
-      length(stars::st_dimensions(age)) >= 3,
-      any(c("Time", "time") %in% names(stars::st_dimensions(age))),
-      msg = "No dimension with name \"time\" found in age time series!"
-    )
-    age_dims <- stars::st_dimensions(age)
-    names(age_dims)[3] <- "time"
-    stars::st_dimensions(age) <- age_dims
-    age_times <- stars::st_get_dimension_values(age, "time")
-
-    if(length(age_times) != length(times) ||
-       !identical(as.character(age_times), as.character(times))) {
-      age <- align_temporal(source = age, target = lu)
-      age_dims <- stars::st_dimensions(age)
-      names(age_dims)[3] <- "time"
-      stars::st_dimensions(age) <- age_dims
-      age_times <- stars::st_get_dimension_values(age, "time")
-    }
-
-    # Aggregate lu variables if more than one
-    if(length(lu) > 1) {
-      lu <- ibis.iSDM:::st_reduce(lu, names(lu), newname = "lu", fun = "sum")
-    }
-
-    # Process each time step
-    if(is.null(tau) && is.null(a50)) {
-      discount <- 1 - (1 - target)^(1 / target_age)
-    }
-    n_times <- length(unique(times))
-    pb <- utils::txtProgressBar(min = 0, max = n_times, style = 3)
-
-    proj <- terra::rast()
-    for(tt in seq_len(n_times)) {
-      s_lu <- lu |> stars:::slice.stars("time", tt)
-      s_age <- age |> stars:::slice.stars("time", tt)
-      lu_r <- terra::rast(s_lu)
-      age_r <- terra::rast(s_age)
-
-      if(!is.null(tau)) {
-        factor <- 1 - exp(-age_r / tau)
-      } else if(!is.null(a50)) {
-        factor <- 1 / (1 + exp(-k * (age_r - a50)))
-      } else {
-        factor <- 1 - (1 - discount) ^ age_r
-      }
-      discounted <- lu_r * factor
-      suppressWarnings(proj <- c(proj, discounted))
-      utils::setTxtProgressBar(pb, tt)
-    }
-    close(pb)
-
-    # Convert back to stars
-    proj <- stars::st_as_stars(proj, crs = sf::st_crs(lu))
-
-    # Reset time dimension for consistency
-    out_dims <- stars::st_dimensions(proj)
-    names(out_dims)[3] <- "time"
-    out_dims$time <- stars::st_dimensions(lu)[["time"]]
-    stars::st_dimensions(proj) <- out_dims
-
-    return(proj)
-  }
+  discount_via_terra
 )

@@ -392,17 +392,7 @@ apply_elevation_mask <- function(elevation_mask, species_projection) {
     elevation_mask
   }
 
-  if(!terra::same.crs(species_rast, mask_rast)) {
-    assertthat::assert_that(
-      nzchar(terra::crs(species_rast)) && nzchar(terra::crs(mask_rast)),
-      msg = "Both inputs must have a CRS when reprojection is needed."
-    )
-    mask_rast <- terra::project(mask_rast, terra::crs(species_rast))
-  }
-  if(!terra::compareGeom(species_rast, mask_rast, stopOnError = FALSE)) {
-    mask_rast <- terra::crop(mask_rast, species_rast)
-    mask_rast <- terra::resample(mask_rast, species_rast, method = "average", threads = TRUE)
-  }
+  mask_rast <- align_to(mask_rast, species_rast, "elevation_mask")
 
   mask_range <- terra::global(mask_rast, "range", na.rm = TRUE)
   assertthat::assert_that(
