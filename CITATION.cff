@@ -8,7 +8,7 @@ message: 'To cite package "ibis.insights" in publications use:'
 type: software
 license: CC-BY-4.0
 title: 'ibis.insights: An ''R'' Implementation of the InSiGHTS Framework'
-version: '0.8'
+version: '0.10'
 abstract: 'Implements the InSiGHTS (Index of Habitat Availability) modelling framework
   for assessing how climate change and land-use change affect the availability of
   suitable habitat for species over time. The package refines binary range maps or
