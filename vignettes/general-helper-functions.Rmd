@@ -25,6 +25,7 @@ preparing inputs:
 | --- | --- |
 | `create_elevation_mask()` | Turns elevation into a 0–1 suitability mask from a species' preferred elevation range. |
 | `apply_elevation_mask()` | Multiplies a species range or projection by such a mask. |
+| `create_elevation_bands()` | Stores a fine elevation map as elevation bands on a coarse grid, to mask many species. |
 | `st_clamp()` | Keeps all values within bounds, e.g. `[0, 1]`. |
 | `align_temporal()` | Matches the time steps of one raster series to another. |
 | `create_derivate_range()` | Recovers the range of a predictor from derivative model terms (internal). |
@@ -187,6 +188,78 @@ knitr::kable(rbind(
 
 Passing the mask as `other` to `insights_fraction()` has the same effect in a
 full InSiGHTS run.
+
+## Fine elevation on a coarse grid: `create_elevation_bands()`
+
+Elevation maps are often much finer than the species grid, for example 1 km
+against 25 km. Averaging the elevation first and masking afterwards loses the
+signal: a cell with valleys and peaks gets one middling elevation and is either
+fully in or fully out. What we want for each coarse cell is the *share* of its
+area that lies within the species' elevation limits.
+
+For many species, reading the fine map every time is slow.
+`create_elevation_bands()` reads it once and stores, for every coarse cell, the
+share of its area in each elevation band. By default the bands run from -100 to
+8,900 m and are 25 m wide in the lowlands and wider higher up; set `breaks` for
+more or less detail.
+
+We use the elevation map of Luxembourg that ships with `terra` (about 1 km) and
+a grid 25 times coarser:
+
+```{r bands-store}
+dem_fine <- terra::rast(system.file("ex/elev.tif", package = "terra"))
+coarse_grid <- terra::aggregate(terra::rast(dem_fine), 25)
+
+bands_file <- tempfile(fileext = ".tif")
+create_elevation_bands(dem_fine, coarse_grid, outfile = bands_file)
+```
+
+For each species, load the bands and pass them to `create_elevation_mask()`
+with the species' limits. It reads only the bands that overlap these limits and
+sums their shares. Soft cutoffs work the same way.
+
+```{r bands-mask}
+bands <- terra::rast(bands_file)
+limits <- c(330, 470)
+mask_bands <- create_elevation_mask(bands, limits)
+```
+
+We compare it with the exact share, from masking the fine map and averaging the
+mask, and with masking the averaged elevation:
+
+```{r bands-compare}
+dem_coarse <- terra::resample(dem_fine, coarse_grid, method = "average")
+compared <- c(
+  terra::resample(create_elevation_mask(dem_fine, limits), coarse_grid, method = "average"),
+  mask_bands,
+  create_elevation_mask(dem_coarse, limits)
+)
+names(compared) <- c("exact", "bands", "averaged_elevation")
+```
+
+```{r bands-plot, fig.height = 2.8}
+terra::plot(
+  compared,
+  main = c("Exact share", "From bands", "Averaged elevation"),
+  nc = 3, type = "continuous", range = c(0, 1), axes = FALSE
+)
+```
+
+```{r bands-error}
+errors <- abs(compared[[c("bands", "averaged_elevation")]] - compared[["exact"]])
+round(terra::global(errors, "mean", na.rm = TRUE), 3)
+```
+
+The bands come close to the exact share, while the averaged elevation is off by
+about 0.3 per cell. Some points to keep in mind:
+
+* The mask is a share, so do not turn it into 0 and 1 again.
+* Set the sea to `NA` before making the bands; sea stored as 0 m counts as
+  lowland.
+* Multiplying the mask with coarse land use assumes that land use and elevation
+  are independent within a cell. If a cell is 60 % forest and 50 % of it is at a
+  suitable elevation, the product is 30 %, but the true overlap can be anywhere
+  between 10 % and 50 %.
 
 ## Keep values in bounds: `st_clamp()`
 
