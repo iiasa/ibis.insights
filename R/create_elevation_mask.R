@@ -7,7 +7,8 @@
 #' to 0 directly or down-weighted with a linear or negative exponential cutoff.
 #'
 #' @param dem A [`terra::SpatRaster`] or [`stars`] object containing elevation
-#'   values.
+#'   values, or the [`terra::SpatRaster`] of elevation bands made by
+#'   \code{\link{create_elevation_bands}()}.
 #' @param elevation_range A two-element [`numeric`] vector giving the minimum
 #'   and maximum suitable elevation, in the same units as \code{dem}.
 #' @param cutoff A [`character`] cutoff type. One of \code{"binary"},
@@ -22,7 +23,8 @@
 #'
 #' @returns An object of the same class, dimensions, and attribute names as
 #'   \code{dem}, with values in \code{[0, 1]}. Missing elevation values are
-#'   preserved.
+#'   preserved. For elevation bands, a single layer \code{elevation_mask} with
+#'   the share of each cell that is suitable.
 #'
 #' @details
 #' For soft cutoffs, the threshold distance \eqn{d} is the elevation distance
@@ -39,6 +41,16 @@
 #'   \item \code{"linear"}: \eqn{max(0, 1 - d / tolerance)}.
 #'   \item \code{"negative_exponential"}: \eqn{exp(-d / tolerance)}.
 #' }
+#'
+#' \strong{Coarser species grids.} Always mask the fine DEM, never a DEM that
+#' was averaged to a coarser grid: the average hides most of the elevations
+#' within a cell. \code{\link{apply_elevation_mask}()} and the \code{other}
+#' argument of \code{\link{insights_fraction}()} average a fine mask to the
+#' species grid, which gives the share of each coarse cell that is suitable.
+#' This share should not be thresholded again. To mask many species, prepare the
+#' DEM once with \code{\link{create_elevation_bands}()} and pass the bands as
+#' \code{dem}. Only the bands that overlap the suitable elevations are read, and
+#' their shares are summed.
 #'
 #' @examples
 #' require(terra)
@@ -100,6 +112,10 @@ methods::setMethod(
     cutoff = c("binary", "linear", "negative_exponential", "exponential"),
     tolerance = NULL
   ) {
+    if(is_elevation_bands(dem)) {
+      return(mask_from_bands(dem, elevation_range, cutoff, tolerance))
+    }
+
     assertthat::assert_that(
       is.numeric(elevation_range),
       length(elevation_range) == 2,
@@ -186,6 +202,11 @@ methods::setMethod(
     cutoff = c("binary", "linear", "negative_exponential", "exponential"),
     tolerance = NULL
   ) {
+    labels <- unlist(lapply(stars::st_dimensions(dem), function(d) d$values))
+    if(any(grepl(band_pattern, c(names(dem), labels)))) {
+      stop("Load elevation bands with terra::rast() instead of stars.", call. = FALSE)
+    }
+
     assertthat::assert_that(
       is.numeric(elevation_range),
       length(elevation_range) == 2,
@@ -285,6 +306,173 @@ methods::setMethod(
     )
   }
 )
+
+#' Store a fine elevation model as elevation bands on a coarse grid
+#'
+#' @description
+#' Prepare a fine digital elevation model (DEM), e.g. at 1 km, once for masking
+#' many species on a coarser grid, e.g. at 25 km. Each output layer holds the
+#' share of every coarse cell that lies in one elevation band.
+#' \code{\link{create_elevation_mask}()} then builds the mask of a species from
+#' the bands it needs, without reading the fine DEM again.
+#'
+#' @param dem A single-layer [`terra::SpatRaster`] or [`stars`] object with
+#'   elevation values. Set the sea to \code{NA} first: sea stored as 0 counts as
+#'   lowland.
+#' @param template A [`terra::SpatRaster`] or [`stars`] object with the target
+#'   grid, e.g. the species range.
+#' @param breaks A [`numeric`] vector with the increasing edges of the bands, in
+#'   the same units as \code{dem}. The default covers -100 to 8900 m in steps of
+#'   25 m up to 1000 m, 50 m up to 2000 m and 100 m above. Use narrower bands
+#'   for more detail, e.g. \code{seq(-100, 8900, by = 10)}.
+#' @param outfile A writeable [`character`] path of a GeoTIFF to store the bands
+#'   in. A missing \code{.tif} extension is added, and an existing file is
+#'   overwritten.
+#'
+#' @returns A [`terra::SpatRaster`] with one layer per band, or nothing if
+#'   \code{outfile} is given. Layers are named \code{elevation_<from>_<to>},
+#'   e.g. \code{elevation_200_225}, and sum to 1 in every cell with elevation
+#'   data. The format is marked with the tag
+#'   \code{ibis_format = "elevation_bands"} (see [`terra::metags()`]).
+#'
+#' @details
+#' Each band includes its lower edge, and the last band also its upper edge.
+#' Elevations outside \code{breaks} are counted in the outermost band, with a
+#' warning.
+#'
+#' If the limits of a species fall inside a band, the elevations in that band
+#' are assumed to be evenly spread. Narrow bands matter most in flat areas,
+#' where a single band can hold a large share of a cell.
+#'
+#' Multiplying the mask with coarse land-use shares assumes that land use and
+#' elevation are independent within a cell. For a land-use share \eqn{a} and an
+#' elevation share \eqn{b}, the true overlap lies between
+#' \eqn{max(0, a + b - 1)} and \eqn{min(a, b)}.
+#'
+#' @examples
+#' require(terra)
+#' dem <- terra::rast(system.file("ex/elev.tif", package = "terra"))
+#' coarse <- terra::aggregate(terra::rast(dem), 25)
+#'
+#' # Once: store the bands
+#' file <- tempfile(fileext = ".tif")
+#' create_elevation_bands(dem, coarse, breaks = seq(100, 600, 25), outfile = file)
+#'
+#' # For each species: share of every coarse cell between 330 and 470 m
+#' bands <- terra::rast(file)
+#' create_elevation_mask(bands, elevation_range = c(330, 470))
+#'
+#' @author Martin Jung
+#' @keywords utils
+#' @export
+create_elevation_bands <- function(
+    dem,
+    template,
+    breaks = c(seq(-100, 1000, 25), seq(1050, 2000, 50), seq(2100, 8900, 100)),
+    outfile = NULL
+) {
+  dem <- as_time_rast(dem, "dem")
+  template <- as_time_rast(template, "template")[[1]]
+  assertthat::assert_that(
+    terra::nlyr(dem) == 1,
+    msg = "dem must have a single layer."
+  )
+  assertthat::assert_that(
+    is.numeric(breaks),
+    length(breaks) >= 2,
+    all(is.finite(breaks)),
+    all(diff(breaks) > 0),
+    msg = "breaks must be at least two finite, increasing numeric values."
+  )
+  if(!is.null(outfile)) outfile <- check_outfile(outfile, nc = FALSE)
+
+  # Reproject and crop once here, so that align_to() does not repeat it per band.
+  if(!terra::same.crs(dem, template)) {
+    dem <- terra::project(dem, terra::crs(template))
+  }
+  dem <- terra::crop(dem, template, snap = "out")
+
+  dem_range <- as.numeric(terra::minmax(dem, compute = TRUE))
+  assertthat::assert_that(
+    all(is.finite(dem_range)),
+    msg = "dem has no elevation values on the template grid."
+  )
+  if(dem_range[1] < min(breaks) || dem_range[2] > max(breaks)) {
+    warning(
+      "dem ranges from ", dem_range[1], " to ", dem_range[2],
+      ". Values outside breaks are counted in the outermost band. ",
+      "Set no-data values and sea depths to NA first.",
+      call. = FALSE
+    )
+    dem <- st_clamp(dem, min(breaks), max(breaks))
+    dem_range <- as.numeric(terra::minmax(dem, compute = TRUE))
+  }
+
+  from <- breaks[-length(breaks)]
+  to <- breaks[-1]
+  band_id <- terra::classify(
+    dem, cbind(from, to, seq_along(from)),
+    include.lowest = TRUE, right = FALSE
+  )
+  empty <- suppressMessages(align_to(dem * 0, template))
+  out <- terra::rast(lapply(seq_along(from), function(i) {
+    if(to[i] < dem_range[1] || from[i] > dem_range[2]) return(empty)
+    suppressMessages(align_to((band_id == i) * 1, template))
+  }))
+  names(out) <- paste0("elevation_", from, "_", to)
+  terra::metags(out) <- c(ibis_format = "elevation_bands")
+
+  if(!is.null(outfile)) return(write_output(out, outfile))
+  out
+}
+
+# Layer names written by create_elevation_bands(), e.g. "elevation_-100_-75".
+band_pattern <- "^elevation_(-?[0-9.]+)_(-?[0-9.]+)$"
+
+#' Is a SpatRaster made by create_elevation_bands()?
+#'
+#' terra drops the tag when layers are selected, so the names are checked too.
+#' @noRd
+is_elevation_bands <- function(x) {
+  "elevation_bands" %in% unlist(terra::metags(x)) ||
+    all(grepl(band_pattern, names(x)))
+}
+
+#' Elevation mask from the layers of create_elevation_bands()
+#'
+#' Each band is weighted by its mean suitability, so bands that are only partly
+#' suitable count partly. Only layers with a weight above 0 are read.
+#' @noRd
+mask_from_bands <- function(bands, elevation_range, cutoff, tolerance) {
+  assertthat::assert_that(
+    all(grepl(band_pattern, names(bands))),
+    msg = "Elevation bands need their original layer names (elevation_<from>_<to>)."
+  )
+  from <- as.numeric(sub(band_pattern, "\\1", names(bands)))
+  to <- as.numeric(sub(band_pattern, "\\2", names(bands)))
+
+  # 100 evenly spaced elevations (rows) in each band (columns)
+  elev <- outer((seq_len(100) - 0.5) / 100, to - from) + rep(from, each = 100)
+  suitability <- create_elevation_mask(
+    terra::rast(elev), elevation_range, cutoff, tolerance
+  )
+  weights <- colMeans(terra::as.matrix(suitability, wide = TRUE))
+  needed <- which(weights > 0)
+  if(length(needed) == 0 && elevation_range[1] == elevation_range[2]) {
+    stop("elevation_range has no width, so no share of a band is suitable.",
+         call. = FALSE)
+  }
+
+  out <- if(length(needed) > 0) {
+    sum(bands[[needed]] * weights[needed])
+  } else {
+    bands[[1]] * 0
+  }
+  # Bands stored in single precision can sum to slightly more than 1.
+  out <- st_clamp(out, 0, 1)
+  names(out) <- "elevation_mask"
+  out
+}
 
 #' Apply an elevation suitability mask to a species projection
 #'

@@ -103,14 +103,16 @@ test_that('Do InSiGHTS on multiple layers and summarize', {
   dem <- terra::rast(system.file('extdata/DEM.tif', package='ibis.insights',mustWork = TRUE))
 
   # ---- #
-  # Sample patches and set them to 0
+  # Size of each range patch in cells (patch numbers are arbitrary)
   pp <- terra::patches( terra::which.lyr(range))
+  ff <- terra::freq(pp)
+  pp <- terra::subst(pp, ff$value, ff$count)
 
-  # Make a time series of the range
+  # Make a time series of the range that loses the small patches first
   range_ts <- c(range,
-                terra::as.int(pp>5),
                 terra::as.int(pp>10),
-                terra::as.int(pp>15))
+                terra::as.int(pp>100),
+                terra::as.int(pp>1000))
   range_ts <- terra::na.omit(range_ts)
   terra::time(range_ts, tstep="years") <- seq(2000, 2050, 15)
 

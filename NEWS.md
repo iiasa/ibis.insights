@@ -1,5 +1,12 @@
 # ibis.insights 0.10
 
+## New features
+
+* `create_elevation_bands()` stores a fine elevation model once as the share of
+  each coarse grid cell per elevation band. `create_elevation_mask()` accepts
+  these bands and returns the share of each cell within a species' elevation
+  limits, without reading the fine data again.
+
 ## Bug fixes
 
 * NetCDF output (`outfile = "*.nc"`) now keeps the time axis. Previously each

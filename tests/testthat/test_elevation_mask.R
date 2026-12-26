@@ -289,3 +289,130 @@ test_that("apply_elevation_mask validates mask inputs", {
   expect_error(apply_elevation_mask(dem, species), "\\[0, 1\\]")
   expect_error(apply_elevation_mask(data.frame(x = 1), species), "SpatRaster or stars")
 })
+
+test_that("create_elevation_bands stores band shares that sum to 1", {
+
+  skip_if_not_installed("terra")
+  suppressWarnings(requireNamespace("terra", quietly = TRUE))
+
+  # Two coarse cells of 2 x 2 fine cells; the last coarse cell has no data.
+  dem <- terra::rast(
+    nrow = 2, ncol = 6, xmin = 0, xmax = 6, ymin = 0, ymax = 2,
+    vals = c(-50, 0, 100, 200, NA, NA,
+             50, NA, 300, 300, NA, NA)
+  )
+  coarse <- terra::rast(nrow = 1, ncol = 3, xmin = 0, xmax = 6, ymin = 0, ymax = 2)
+
+  bands <- create_elevation_bands(dem, coarse, breaks = c(-100, 0, 100, 200, 300))
+
+  expect_s4_class(bands, "SpatRaster")
+  expect_equal(
+    names(bands),
+    c("elevation_-100_0", "elevation_0_100", "elevation_100_200", "elevation_200_300")
+  )
+  expect_true("elevation_bands" %in% unlist(terra::metags(bands)))
+  # Shares of the cells with data; the upper edge (300) is in the last band.
+  expect_equal(
+    unname(terra::values(bands)),
+    rbind(c(1/3, 2/3, 0, 0), c(0, 0, 0.25, 0.75), rep(NA_real_, 4)),
+    tolerance = 1e-6
+  )
+
+  # A zone outside all bands gives 0, and missing data stay missing.
+  outside <- create_elevation_mask(bands, c(1000, 2000))
+  expect_equal(terra::values(outside, mat = FALSE), c(0, 0, NA))
+
+  # stars inputs give the same bands
+  bands_stars <- create_elevation_bands(
+    stars::st_as_stars(dem), stars::st_as_stars(terra::init(coarse, 1)),
+    breaks = c(-100, 0, 100, 200, 300)
+  )
+  expect_equal(terra::values(bands_stars), terra::values(bands))
+})
+
+test_that("masks from elevation bands match the averaged fine mask", {
+
+  skip_if_not_installed("terra")
+  suppressWarnings(requireNamespace("terra", quietly = TRUE))
+
+  dem <- terra::rast(system.file("ex/elev.tif", package = "terra"))
+  coarse <- terra::aggregate(terra::rast(dem), 25)
+  one <- terra::init(coarse, 1)
+  exact <- function(...) {
+    suppressMessages(apply_elevation_mask(create_elevation_mask(dem, ...), one))
+  }
+  max_error <- function(bands, ...) {
+    diff <- abs(create_elevation_mask(bands, ...) - exact(...))
+    terra::global(diff, "max", na.rm = TRUE)[1, 1]
+  }
+
+  bands <- create_elevation_bands(dem, coarse)
+  expect_equal(names(bands)[c(1, terra::nlyr(bands))],
+               c("elevation_-100_-75", "elevation_8800_8900"))
+  expect_equal(range(terra::values(sum(bands)), na.rm = TRUE), c(1, 1), tolerance = 1e-6)
+
+  # Limits on band edges, limits inside a band, and soft cutoffs
+  expect_lt(max_error(bands, c(250, 1200)), 1e-6)
+  expect_lt(max_error(bands, c(330, 470)), 0.05)
+  expect_lt(max_error(bands, c(250, 300), "linear", 100), 0.02)
+  expect_lt(max_error(bands, c(250, 300), "negative_exponential", 100), 0.02)
+
+  # Store once, then load and use per species
+  file <- tempfile(fileext = ".tif")
+  on.exit(unlink(file))
+  create_elevation_bands(dem, coarse, outfile = file)
+  stored <- terra::rast(file)
+  expect_equal(names(stored), names(bands))
+  expect_true("elevation_bands" %in% unlist(terra::metags(stored)))
+  mask <- create_elevation_mask(stored, c(330, 470))
+  expect_equal(names(mask), "elevation_mask")
+  expect_equal(
+    terra::values(mask),
+    terra::values(create_elevation_mask(bands, c(330, 470))),
+    tolerance = 1e-6
+  )
+
+  # Selected layers lose the tag but are still read as bands
+  picked <- stored[[which(names(stored) == "elevation_250_275")]]
+  expect_equal(
+    terra::values(create_elevation_mask(picked, c(250, 275)), mat = FALSE),
+    terra::values(picked, mat = FALSE)
+  )
+
+  # The full range is a valid `other` layer (never above 1) and leaves lu as is
+  full <- create_elevation_mask(stored, c(-100, 8900))
+  out <- insights_fraction(range = one, lu = one * 0.4, other = full)
+  expect_equal(range(terra::values(out), na.rm = TRUE), c(0.4, 0.4), tolerance = 1e-6)
+  out <- insights_fraction(range = one, lu = one * 0.4, other = mask)
+  expect_equal(terra::values(out, mat = FALSE), 0.4 * terra::values(mask, mat = FALSE))
+
+  expect_error(create_elevation_mask(stars::read_stars(file), c(330, 470)), "terra::rast")
+  expect_error(create_elevation_mask(stars::st_as_stars(bands), c(330, 470)), "terra::rast")
+})
+
+test_that("elevation bands validate inputs", {
+
+  skip_if_not_installed("terra")
+  suppressWarnings(requireNamespace("terra", quietly = TRUE))
+
+  dem <- terra::rast(nrow = 2, ncol = 2, vals = c(-430, 50, 150, 200))
+  coarse <- terra::rast(nrow = 1, ncol = 1)
+
+  # Values outside breaks are kept in the outermost band
+  expect_warning(
+    bands <- create_elevation_bands(dem, coarse, breaks = c(-100, 0, 100, 200)),
+    "-430"
+  )
+  expect_equal(as.numeric(terra::values(bands)), c(0.25, 0.25, 0.5))
+
+  expect_error(create_elevation_bands(dem, coarse, breaks = c(0, 100, 50)), "breaks")
+  expect_error(create_elevation_bands(dem, coarse, breaks = 100), "breaks")
+  expect_error(create_elevation_bands(c(dem, dem), coarse), "single layer")
+  expect_error(create_elevation_bands(terra::init(dem, NA), coarse), "no elevation values")
+
+  expect_error(create_elevation_mask(bands, c(50, 50)), "no width")
+  expect_error(create_elevation_mask(bands, c(100, 0)), "elevation_range")
+  renamed <- bands
+  names(renamed) <- c("a", "b", "c")
+  expect_error(create_elevation_mask(renamed, c(0, 100)), "layer names")
+})

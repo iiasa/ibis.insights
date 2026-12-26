@@ -2,6 +2,7 @@
 
 export(align_temporal)
 export(apply_elevation_mask)
+export(create_elevation_bands)
 export(create_elevation_mask)
 export(insights_area)
 export(insights_discount)

@@ -22,7 +22,8 @@ create_elevation_mask(
 }
 \arguments{
 \item{dem}{A \code{\link[terra:SpatRaster]{terra::SpatRaster}} or \code{\link{stars}} object containing elevation
-values.}
+values, or the \code{\link[terra:SpatRaster]{terra::SpatRaster}} of elevation bands made by
+\code{\link{create_elevation_bands}()}.}
 
 \item{elevation_range}{A two-element \code{\link{numeric}} vector giving the minimum
 and maximum suitable elevation, in the same units as \code{dem}.}
@@ -41,7 +42,8 @@ and maximum suitable elevation, in the same units as \code{dem}.}
 \value{
 An object of the same class, dimensions, and attribute names as
 \code{dem}, with values in \code{[0, 1]}. Missing elevation values are
-preserved.
+preserved. For elevation bands, a single layer \code{elevation_mask} with
+the share of each cell that is suitable.
 }
 \description{
 Convert a digital elevation model (DEM) to a suitability mask from a
@@ -64,6 +66,16 @@ outside it.
 \item \code{"linear"}: \eqn{max(0, 1 - d / tolerance)}.
 \item \code{"negative_exponential"}: \eqn{exp(-d / tolerance)}.
 }
+
+\strong{Coarser species grids.} Always mask the fine DEM, never a DEM that
+was averaged to a coarser grid: the average hides most of the elevations
+within a cell. \code{\link{apply_elevation_mask}()} and the \code{other}
+argument of \code{\link{insights_fraction}()} average a fine mask to the
+species grid, which gives the share of each coarse cell that is suitable.
+This share should not be thresholded again. To mask many species, prepare the
+DEM once with \code{\link{create_elevation_bands}()} and pass the bands as
+\code{dem}. Only the bands that overlap the suitable elevations are read, and
+their shares are summed.
 }
 \examples{
 require(terra)
