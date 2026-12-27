@@ -203,7 +203,7 @@ methods::setMethod(
     tolerance = NULL
   ) {
     labels <- unlist(lapply(stars::st_dimensions(dem), function(d) d$values))
-    if(any(grepl(band_pattern, c(names(dem), labels)))) {
+    if(!all(is.na(band_limits(c(names(dem), labels))$from))) {
       stop("Load elevation bands with terra::rast() instead of stars.", call. = FALSE)
     }
 
@@ -426,8 +426,20 @@ create_elevation_bands <- function(
   out
 }
 
-# Layer names written by create_elevation_bands(), e.g. "elevation_-100_-75".
-band_pattern <- "^elevation_(-?[0-9.]+)_(-?[0-9.]+)$"
+#' Elevation limits from the layer names of create_elevation_bands()
+#'
+#' @param x Layer names, e.g. "elevation_-100_-75".
+#' @returns A list with the numeric limits \code{from} and \code{to}. Both are
+#'   \code{NA} for names that are not elevation bands.
+#' @noRd
+band_limits <- function(x) {
+  pattern <- "^elevation_(-?[0-9.]+)_(-?[0-9.]+)$"
+  x[!grepl(pattern, x)] <- NA
+  list(
+    from = as.numeric(sub(pattern, "\\1", x)),
+    to = as.numeric(sub(pattern, "\\2", x))
+  )
+}
 
 #' Is a SpatRaster made by create_elevation_bands()?
 #'
@@ -435,7 +447,7 @@ band_pattern <- "^elevation_(-?[0-9.]+)_(-?[0-9.]+)$"
 #' @noRd
 is_elevation_bands <- function(x) {
   "elevation_bands" %in% unlist(terra::metags(x)) ||
-    all(grepl(band_pattern, names(x)))
+    !anyNA(band_limits(names(x))$from)
 }
 
 #' Elevation mask from the layers of create_elevation_bands()
@@ -444,12 +456,13 @@ is_elevation_bands <- function(x) {
 #' suitable count partly. Only layers with a weight above 0 are read.
 #' @noRd
 mask_from_bands <- function(bands, elevation_range, cutoff, tolerance) {
+  limits <- band_limits(names(bands))
+  from <- limits$from
+  to <- limits$to
   assertthat::assert_that(
-    all(grepl(band_pattern, names(bands))),
+    !anyNA(from),
     msg = "Elevation bands need their original layer names (elevation_<from>_<to>)."
   )
-  from <- as.numeric(sub(band_pattern, "\\1", names(bands)))
-  to <- as.numeric(sub(band_pattern, "\\2", names(bands)))
 
   # 100 evenly spaced elevations (rows) in each band (columns)
   elev <- outer((seq_len(100) - 0.5) / 100, to - from) + rep(from, each = 100)

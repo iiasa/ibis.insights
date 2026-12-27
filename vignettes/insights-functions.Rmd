@@ -342,7 +342,8 @@ Maps of four of the nine time steps, zoomed in on central and eastern Europe
 
 ```{r temporal-plot, fig.height = 5}
 bombina_maps <- terra::crop(terra::rast(bombina_aoh), terra::ext(0, 41, 40, 60))
-bombina_years <- lubridate::year(stars::st_get_dimension_values(bombina_aoh, "time"))
+bombina_dates <- as.Date(stars::st_get_dimension_values(bombina_aoh, "time"))
+bombina_years <- lubridate::year(bombina_dates)
 max_value <- max(terra::global(bombina_maps, "max", na.rm = TRUE))
 
 shown <- c(1, 4, 7, 9)
