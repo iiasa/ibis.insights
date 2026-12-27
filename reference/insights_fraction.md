@@ -8,20 +8,39 @@ already expressed as area per cell, use
 [`insights_area()`](https://iiasa.github.io/ibis.insights/reference/insights_area.md)
 instead.
 
-If `lu` has multiple layers or attributes, they are summed before being
-applied to the range. This is useful when several land-use classes
-jointly represent suitable habitat. Optional `other` layers can be
-supplied as additional suitability or condition masks, but they must
-already be scaled to `[0, 1]`; raw environmental layers such as
-elevation should be converted to a suitability mask before calling this
-function.
+If `lu` has multiple land-use classes (layers or attributes), they are
+summed before being applied to the range. This is useful when several
+land-use classes jointly represent suitable habitat. Optional `other`
+layers can be supplied as additional suitability or condition masks, but
+they must already be scaled to `[0, 1]`; raw environmental layers such
+as elevation should be converted to a suitability mask before calling
+this function.
 
-Raster inputs are reprojected, cropped, and resampled to the range
-geometry when needed. Temporal
-[`stars`](https://r-spatial.github.io/sf/reference/stars.html) inputs
-may use a `time` or `Time` dimension name. If `outfile` is supplied, the
-extension is adjusted to `.tif` for raster output or `.nc` for
+Inputs are reprojected, cropped, and resampled to the range grid when
+needed.
+
+**Time steps.** A temporal input is either a
+[`stars`](https://r-spatial.github.io/sf/reference/stars.html) object
+with a `time` (or `Time`) dimension, or a
+[`SpatRaster`](https://rspatial.github.io/terra/reference/SpatRaster-class.html)
+whose layers carry time stamps set with
+[`terra::time()`](https://rspatial.github.io/terra/reference/time.html).
+Layers of `lu` that share a time stamp are treated as land-use classes
+and summed; without time stamps all layers are summed. When `range` and
+`lu` have different time steps, `lu` is matched to the range time steps
+with
+[`align_temporal()`](https://iiasa.github.io/ibis.insights/reference/align_temporal.md).
+A single-layer input is applied to every time step of the other inputs.
+
+**Output.** The result is a
+[`stars`](https://r-spatial.github.io/sf/reference/stars.html) object if
+`range` or `lu` is one, otherwise a
+[`SpatRaster`](https://rspatial.github.io/terra/reference/SpatRaster-class.html).
+If `outfile` is supplied, the extension is adjusted to `.tif` for
+[`SpatRaster`](https://rspatial.github.io/terra/reference/SpatRaster-class.html)
+output or `.nc` for
 [`stars`](https://r-spatial.github.io/sf/reference/stars.html) output.
+NetCDF output keeps the time axis and requires the ncdf4 package.
 
 Direct `ibis.iSDM` `DistributionModel` and `BiodiversityScenario`
 methods use thresholded layers. Continuous suitability projections
@@ -72,8 +91,8 @@ insights_fraction(range,lu,other,outfile,clamp)
   or temporal
   [`stars`](https://r-spatial.github.io/sf/reference/stars.html) object
   of the future land-use fractions to be applied to the range. **Each
-  layer has to be in fractional units between 0 and 1.** Multi-layer
-  inputs are summed.
+  layer has to be in fractional units between 0 and 1.** Layers sharing
+  a time stamp (or all layers, without time stamps) are summed.
 
 - other:
 

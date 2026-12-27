@@ -33,7 +33,10 @@ create_elevation_mask(dem,elevation_range,cutoff,tolerance)
   A
   [`terra::SpatRaster`](https://rspatial.github.io/terra/reference/SpatRaster-class.html)
   or [`stars`](https://r-spatial.github.io/sf/reference/stars.html)
-  object containing elevation values.
+  object containing elevation values, or the
+  [`terra::SpatRaster`](https://rspatial.github.io/terra/reference/SpatRaster-class.html)
+  of elevation bands made by
+  [`create_elevation_bands()`](https://iiasa.github.io/ibis.insights/reference/create_elevation_bands.md).
 
 - elevation_range:
 
@@ -58,7 +61,9 @@ create_elevation_mask(dem,elevation_range,cutoff,tolerance)
 ## Value
 
 An object of the same class, dimensions, and attribute names as `dem`,
-with values in `[0, 1]`. Missing elevation values are preserved.
+with values in `[0, 1]`. Missing elevation values are preserved. For
+elevation bands, a single layer `elevation_mask` with the share of each
+cell that is suitable.
 
 ## Details
 
@@ -77,6 +82,19 @@ The supported cutoffs are:
 - `"linear"`: \\max(0, 1 - d / tolerance)\\.
 
 - `"negative_exponential"`: \\exp(-d / tolerance)\\.
+
+**Coarser species grids.** Always mask the fine DEM, never a DEM that
+was averaged to a coarser grid: the average hides most of the elevations
+within a cell.
+[`apply_elevation_mask()`](https://iiasa.github.io/ibis.insights/reference/apply_elevation_mask.md)
+and the `other` argument of
+[`insights_fraction()`](https://iiasa.github.io/ibis.insights/reference/insights_fraction.md)
+average a fine mask to the species grid, which gives the share of each
+coarse cell that is suitable. This share should not be thresholded
+again. To mask many species, prepare the DEM once with
+[`create_elevation_bands()`](https://iiasa.github.io/ibis.insights/reference/create_elevation_bands.md)
+and pass the bands as `dem`. Only the bands that overlap the suitable
+elevations are read, and their shares are summed.
 
 ## Author
 
@@ -138,7 +156,7 @@ require(stars)
 #> Loading required package: stars
 #> Loading required package: abind
 #> Loading required package: sf
-#> Linking to GEOS 3.12.1, GDAL 3.8.4, PROJ 9.4.0; sf_use_s2() is TRUE
+#> Linking to GEOS 3.14.1, GDAL 3.12.2, PROJ 9.7.1; sf_use_s2() is TRUE
 create_elevation_mask(stars::st_as_stars(dem), c(200, 300))
 #> stars object with 2 dimensions and 1 attribute
 #> attribute(s):

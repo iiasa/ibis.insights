@@ -1,19 +1,25 @@
 # 2) ibis.iSDM integration
 
-This article shows the direct `ibis.iSDM` integration points in
-`ibis.insights`. Direct ibis object support is intentionally limited to
+`ibis.insights` works directly with species distribution models fitted
+in [`ibis.iSDM`](https://iiasa.github.io/ibis.iSDM/). In this article we
+fit a small model, project it into the future, and turn both the current
+prediction and the projection into habitat estimates with InSiGHTS.
+
+What can be passed straight to
 [`insights_fraction()`](https://iiasa.github.io/ibis.insights/reference/insights_fraction.md)
 and
-[`insights_area()`](https://iiasa.github.io/ibis.insights/reference/insights_area.md),
-where the thresholded distribution or projection layer is used. Other
-preparation steps, such as maturity discounting or using a continuous
-suitability projection, should operate on `SpatRaster` or `stars`
-objects before combining them with ibis outputs.
+[`insights_area()`](https://iiasa.github.io/ibis.insights/reference/insights_area.md):
 
-The examples fit a small `ibis.iSDM` model with the example data
-distributed by `ibis.iSDM`, threshold it, project it to a future
-predictor cube, and then apply the InSiGHTS methods directly to the
-resulting ibis objects.
+| ibis.iSDM object | What InSiGHTS uses | Requirement |
+|----|----|----|
+| `DistributionModel` (from [`train()`](https://iiasa.github.io/ibis.iSDM/reference/train.html)) | The thresholded current prediction. | Call [`threshold()`](https://iiasa.github.io/ibis.iSDM/reference/threshold.html) on the model first. |
+| `BiodiversityScenario` (from [`project()`](https://rspatial.github.io/terra/reference/project.html)) | The thresholded projection, one layer per time step. | Add [`threshold()`](https://iiasa.github.io/ibis.iSDM/reference/threshold.html) **before** [`project()`](https://rspatial.github.io/terra/reference/project.html). |
+
+Everything else is ordinary raster work: extract the layers you need
+from the ibis object and pass them on as `SpatRaster` or `stars`
+objects. Two common cases are shown below: discounting land use by
+habitat age, and using continuous suitability instead of a binary
+threshold.
 
 ``` r
 
@@ -22,56 +28,52 @@ library(ibis.iSDM)
 library(terra)
 library(stars)
 library(sf)
+
+# Print result tables rounded to 3 decimals.
+show_table <- function(x) knitr::kable(x, digits = 3)
 ```
 
-## Example Data
+## Example data
 
-The current model is trained from the `ibis.iSDM` Europe grid, virtual
-occurrence points, and the first time step of the present-future
-predictor stack. Land-use inputs for InSiGHTS are built from the `crops`
-and `secdf` predictor layers.
+All data come with `ibis.iSDM`:
+
+- a 50 km background grid of Europe, which defines where the model
+  predicts;
+- observations of a virtual species, recorded as present or absent;
+- a cube of climate and land-use predictors with yearly values from 2015
+  to
+  2100. We keep every tenth year (2015, 2025, …, 2095) to keep the
+        example fast. The 2015 slice is used to fit the model.
 
 ``` r
 
-background <- terra::rast(system.file(
-  "extdata/europegrid_50km.tif",
-  package = "ibis.iSDM",
-  mustWork = TRUE
-))
+ibis_file <- function(file) {
+  system.file("extdata", file, package = "ibis.iSDM", mustWork = TRUE)
+}
 
-sea <- terra::deepcopy(background) != 1
-sea[is.na(sea)] <- 1
-sea <- terra::as.int(sea)
+background <- terra::rast(ibis_file("europegrid_50km.tif"))
 
-virtual_range <- sf::st_read(
-  system.file("extdata/input_data.gpkg", package = "ibis.iSDM", mustWork = TRUE),
-  "range",
-  quiet = TRUE
-)
-virtual_points <- sf::st_read(
-  system.file("extdata/input_data.gpkg", package = "ibis.iSDM", mustWork = TRUE),
-  "points",
-  quiet = TRUE
-)
+virtual_points <- sf::st_read(ibis_file("input_data.gpkg"), "points", quiet = TRUE)
 
-predictor_files <- list.files(
-  system.file("extdata/predictors_presfuture/", package = "ibis.iSDM",
-              mustWork = TRUE),
-  full.names = TRUE
-)
-
+predictor_files <- list.files(ibis_file("predictors_presfuture"), full.names = TRUE)
 suppressWarnings(
-  pred_future <- stars::read_stars(predictor_files) |>
-    stars:::slice.stars("Time", seq(1, 86, by = 10))
+  pred_future <- stars::read_stars(predictor_files)[, , , seq(1, 86, by = 10)]
 )
 sf::st_crs(pred_future) <- sf::st_crs(4326)
 
+# Current (2015) predictors as a SpatRaster, using an ibis.iSDM helper.
 pred_current <- ibis.iSDM:::stars_to_raster(pred_future, 1)[[1]]
 names(pred_current) <- names(pred_future)
+```
 
-land_use_current <- pred_current[[c("crops", "secdf")]]
+InSiGHTS also needs land use. We take two of the predictors, cropland
+(`crops`) and secondary forest (`secdf`), rescale them to `[0, 1]` and
+treat them as the habitat classes of our virtual species.
+
+``` r
+
 land_use_current <- ibis.iSDM::predictor_transform(
-  land_use_current,
+  pred_current[[c("crops", "secdf")]],
   option = "norm"
 ) |>
   round(2)
@@ -80,29 +82,23 @@ names(land_use_current) <- c("crops", "secondary_forest")
 
 ``` r
 
-op <- par(mfrow = c(1, 3), mar = c(2, 2, 3, 4))
-plot(background, main = "Model background")
-plot(land_use_current[["crops"]], main = "Crops fraction")
-plot(land_use_current[["secondary_forest"]], main = "Secondary forest")
+terra::plot(
+  c(background, land_use_current),
+  main = c("Model background", "Cropland share", "Secondary forest share"),
+  nc = 3, axes = FALSE
+)
 ```
 
 ![](ibis-isdm-integration_files/figure-html/input-plots-1.png)
 
-``` r
+## Fit and threshold a model
 
-par(op)
-```
-
-## Fit And Threshold A Distribution
-
-The fitted object is a real `ibis.iSDM` `DistributionModel`. After
-thresholding, it can be passed directly to
-[`insights_fraction()`](https://iiasa.github.io/ibis.insights/reference/insights_fraction.md)
-and
-[`insights_area()`](https://iiasa.github.io/ibis.insights/reference/insights_area.md).
+We add pseudo-absences, fit a simple GLM, and convert the predicted
+suitability into a binary range map with a percentile threshold.
 
 ``` r
 
+set.seed(42) # pseudo-absences are random; fix them so the numbers are reproducible
 poa <- virtual_points |>
   add_pseudoabsence(field_occurrence = "Observed", template = background)
 
@@ -112,11 +108,7 @@ distribution_model <- distribution(background) |>
     field_occurrence = "Observed",
     name = "Virtual points"
   ) |>
-  add_predictors(
-    pred_current,
-    transform = "none",
-    derivates = "none"
-  ) |>
+  add_predictors(pred_current, transform = "none", derivates = "none") |>
   engine_glm()
 
 modf <- train(
@@ -128,6 +120,12 @@ modf <- train(
   verbose = FALSE
 )
 modf <- threshold(modf, method = "perc", value = 0.3)
+```
+
+The model now holds two maps: the continuous `prediction` and the binary
+`threshold_percentile`. InSiGHTS uses the latter.
+
+``` r
 
 modf$show_rasters()
 #> [1] "prediction"           "threshold_percentile"
@@ -140,11 +138,10 @@ modf$plot_threshold()
 
 ![](ibis-isdm-integration_files/figure-html/threshold-plot-1.png)
 
-## Direct Distribution Methods
+## Habitat from a fitted model
 
-Direct `DistributionModel` calls use the thresholded raster in the ibis
-object. The land-use layers are summed and applied as fractional habitat
-layers.
+Pass the model as `range`. InSiGHTS takes its thresholded map, sums the
+two land-use classes in each cell and multiplies the two.
 
 ``` r
 
@@ -154,120 +151,119 @@ threshold_aoh <- insights_fraction(
   clamp = TRUE
 )
 
-insights_summary(threshold_aoh, relative = FALSE)
-#>   time suitability unit
-#> 1   NA    842020.7  km2
+show_table(insights_summary(threshold_aoh, relative = FALSE))
 ```
+
+| time | suitability | unit |
+|:-----|------------:|:-----|
+| NA   |    846822.1 | km2  |
+
+The three maps below show each step: the binary range from the model,
+the combined land-use share, and the resulting habitat.
 
 ``` r
 
 threshold_layer <- modf$get_data("threshold_percentile")
-if (terra::nlyr(threshold_layer) > 1) {
-  threshold_layer <- threshold_layer[[grep("mean", names(threshold_layer))[1]]]
-}
-summed_land_use <- terra::app(land_use_current, "sum", na.rm = TRUE)
-summed_land_use <- st_clamp(summed_land_use, lb = 0, ub = 1)
+summed_land_use <- st_clamp(sum(land_use_current), lb = 0, ub = 1)
 
-op <- par(mfrow = c(1, 3), mar = c(2, 2, 3, 4))
-plot(threshold_layer, main = "ibis threshold")
-plot(summed_land_use, main = "Suitable land use")
-plot(threshold_aoh, main = "Thresholded InSiGHTS")
+terra::plot(
+  c(threshold_layer, summed_land_use, threshold_aoh),
+  main = c("Model range (threshold)", "Habitat land use", "Suitable habitat"),
+  range = c(0, 1), nc = 3, axes = FALSE
+)
 ```
 
 ![](ibis-isdm-integration_files/figure-html/distribution-fraction-plot-1.png)
 
-``` r
-
-par(op)
-```
-
-Area-valued land-use layers work the same way with
-[`insights_area()`](https://iiasa.github.io/ibis.insights/reference/insights_area.md).
+If your land use is in area units, use
+[`insights_area()`](https://iiasa.github.io/ibis.insights/reference/insights_area.md)
+in the same way. With km² of land use per cell the total matches the
+fractional result above.
 
 ``` r
 
-land_use_area <- land_use_current * terra::cellSize(
-  land_use_current[[1]],
-  unit = "km"
-)
+land_use_area <- land_use_current * terra::cellSize(land_use_current[[1]], unit = "km")
 
-threshold_area <- insights_area(
-  range = modf,
-  lu = land_use_area
-)
+threshold_area <- insights_area(range = modf, lu = land_use_area)
 
-insights_summary(threshold_area, toArea = FALSE, relative = FALSE)
-#>   time suitability  unit
-#> 1   NA    842020.7 input
+show_table(insights_summary(threshold_area, toArea = FALSE, relative = FALSE))
 ```
 
-## Prepared Inputs First
+| time | suitability | unit  |
+|:-----|------------:|:------|
+| NA   |    846822.1 | input |
 
-Maturity discounting is a raster operation. Apply it to the land-use
-layer first, then combine the prepared layer with the ibis object.
+## Prepare land use first: habitat maturity
+
+Steps such as
+[`insights_discount()`](https://iiasa.github.io/ibis.insights/reference/insights_discount.md)
+work on the land-use rasters, not on the ibis object. Apply them first,
+then pass the prepared layers together with the model. The example data
+has no forest age, so we assume, purely for illustration, that cells
+with more secondary forest have older forest (up to 40 years).
 
 ``` r
 
 forest_age <- land_use_current[["secondary_forest"]] * 40
-names(forest_age) <- "secondary_forest_age_years"
 
-invisible(utils::capture.output({
-  discounted_forest <- insights_discount(
-    lu = land_use_current[["secondary_forest"]],
-    age = forest_age,
-    target_age = 20,
-    target = 0.95
-  )
-}))
-names(discounted_forest) <- "discounted_secondary_forest"
+discounted_forest <- insights_discount(
+  lu = land_use_current[["secondary_forest"]],
+  age = forest_age,
+  target_age = 20,
+  target = 0.95
+)
 
 discounted_land_use <- c(land_use_current[["crops"]], discounted_forest)
-names(discounted_land_use) <- c("crops", "discounted_secondary_forest")
 
 discounted_aoh <- insights_fraction(
   range = modf,
   lu = discounted_land_use,
   clamp = TRUE
 )
-
-rbind(
-  no_discount = insights_summary(threshold_aoh, relative = FALSE),
-  discounted = insights_summary(discounted_aoh, relative = FALSE)
-)
-#>             time suitability unit
-#> no_discount   NA    842020.7  km2
-#> discounted    NA    811157.7  km2
 ```
 
 ``` r
 
-op <- par(mfrow = c(1, 3), mar = c(2, 2, 3, 4))
-plot(land_use_current[["secondary_forest"]], main = "Secondary forest")
-plot(forest_age, main = "Age proxy")
-plot(discounted_forest, main = "Discounted forest")
+terra::plot(
+  c(land_use_current[["secondary_forest"]], forest_age, discounted_forest),
+  main = c("Secondary forest share", "Assumed age (years)", "Discounted forest"),
+  nc = 3, axes = FALSE
+)
 ```
 
 ![](ibis-isdm-integration_files/figure-html/distribution-discount-plot-1.png)
 
+Counting young forest at reduced value lowers the habitat total
+slightly:
+
 ``` r
 
-par(op)
+show_table(rbind(
+  "Without discount" = insights_summary(threshold_aoh, relative = FALSE),
+  "With forest discount" = insights_summary(discounted_aoh, relative = FALSE)
+))
 ```
 
-## Project A Scenario
+|                      | time | suitability | unit |
+|:---------------------|:-----|------------:|:-----|
+| Without discount     | NA   |    846822.1 | km2  |
+| With forest discount | NA   |    815485.5 | km2  |
 
-The scenario projection is a real `ibis.iSDM` `BiodiversityScenario`. It
-is thresholded before projection so the direct InSiGHTS methods can use
-the projected `threshold` layer.
+## Habitat in future scenarios
+
+To project the model, build a
+[`scenario()`](https://iiasa.github.io/ibis.iSDM/reference/scenario.html)
+with the future predictors. Calling
+[`threshold()`](https://iiasa.github.io/ibis.iSDM/reference/threshold.html)
+before
+[`project()`](https://rspatial.github.io/terra/reference/project.html)
+stores a thresholded map for every time step, which is what InSiGHTS
+needs.
 
 ``` r
 
 mod <- scenario(modf, reuse_limits = FALSE, copy_model = TRUE) |>
-  add_predictors(
-    env = pred_future,
-    transform = "none",
-    derivates = "none"
-  ) |>
+  add_predictors(env = pred_future, transform = "none", derivates = "none") |>
   threshold() |>
   project()
 
@@ -275,27 +271,23 @@ names(mod$get_data())
 #> [1] "suitability" "threshold"
 ```
 
-For scenario objects, temporal land-use or condition layers with
-different time steps are aligned to the scenario with
-[`align_temporal()`](https://iiasa.github.io/ibis.insights/reference/align_temporal.md).
-Here the land-use input keeps only the first and final time steps, while
-the scenario projection contains all projected time steps.
+Land-use projections are often available for fewer years than the
+climate projection. Here we only give land use for 2015 and 2095.
+InSiGHTS matches them to the scenario with
+[`align_temporal()`](https://iiasa.github.io/ibis.insights/reference/align_temporal.md):
+each scenario year uses the most recent land-use year at or before it,
+so 2015 to 2085 use the 2015 land use and 2095 uses the 2095 land use.
 
 ``` r
 
-land_use_future <- pred_future |>
-  stars:::select.stars(crops, secdf) |>
-  stars:::slice.stars("Time", c(1, 9))
-land_use_future <- ibis.iSDM::predictor_transform(
-  land_use_future,
-  option = "norm"
-) |>
+land_use_future <- pred_future[c("crops", "secdf")][, , , c(1, 9)]
+land_use_future <- ibis.iSDM::predictor_transform(land_use_future, option = "norm") |>
   round(2)
-#> [Setup] 2026-11-02 21:24:58.652717 | When transforming future variables, ensure that unit ranges are comparable (parameter state)!
 names(land_use_future) <- c("crops", "secondary_forest")
 
-stars::st_get_dimension_values(land_use_future, "Time")
-#> NULL
+stars::st_get_dimension_values(land_use_future, "time")
+#> Units: [days since 1970-1-1]
+#> [1] 16436 45656
 ```
 
 ``` r
@@ -306,70 +298,51 @@ scenario_aoh <- insights_fraction(
   clamp = TRUE
 )
 
-scenario_summary <- insights_summary(
-  scenario_aoh,
-  relative = TRUE,
-  symmetric = TRUE
-)
-scenario_summary
-#>         time       band suitability unit relative_change relative_change_sym
-#> 1 2015-01-01 2015-01-01        0.00  km2      0.00000000          0.00000000
-#> 2 2025-01-01 2025-01-01   -53922.03  km2     -0.06403884         -0.03307858
-#> 3 2035-01-01 2035-01-01  -125891.75  km2     -0.14951146         -0.08079567
-#> 4 2045-01-01 2045-01-01  -185600.37  km2     -0.22042256         -0.12386230
-#> 5 2055-01-01 2055-01-01  -258136.68  km2     -0.30656808         -0.18103360
-#> 6 2065-01-01 2065-01-01  -351191.69  km2     -0.41708199         -0.26348932
-#> 7 2075-01-01 2075-01-01  -455024.35  km2     -0.54039566         -0.37023435
-#> 8 2085-01-01 2085-01-01  -534150.31  km2     -0.63436717         -0.46452250
-#> 9 2095-01-01 2095-01-01  -615340.75  km2     -0.73079050         -0.57578398
+scenario_summary <- insights_summary(scenario_aoh, relative = TRUE, symmetric = TRUE)
+show_table(scenario_summary)
 ```
+
+| time       | suitability | unit | relative_change | relative_change_sym |
+|:-----------|------------:|:-----|----------------:|--------------------:|
+| 2015-01-01 |        0.00 | km2  |           0.000 |               0.000 |
+| 2025-01-01 |   -49272.71 | km2  |          -0.058 |              -0.030 |
+| 2035-01-01 |  -120852.81 | km2  |          -0.143 |              -0.077 |
+| 2045-01-01 |  -177159.05 | km2  |          -0.209 |              -0.117 |
+| 2055-01-01 |  -251152.99 | km2  |          -0.297 |              -0.174 |
+| 2065-01-01 |  -344887.04 | km2  |          -0.407 |              -0.256 |
+| 2075-01-01 |  -442195.13 | km2  |          -0.522 |              -0.353 |
+| 2085-01-01 |  -522194.84 | km2  |          -0.617 |              -0.446 |
+| 2095-01-01 |  -602957.75 | km2  |          -0.712 |              -0.553 |
+
+`suitability` is the change in km² since 2015; `relative_change` and
+`relative_change_sym` are the same change as a fraction (see article 1
+for the difference between the two).
 
 ``` r
 
-scenario_aoh_raster <- terra::rast(scenario_aoh)
-scenario_times <- stars::st_get_dimension_values(scenario_aoh, "time")
+scenario_maps <- terra::rast(scenario_aoh)
+scenario_years <- lubridate::year(stars::st_get_dimension_values(scenario_aoh, "time"))
 
-op <- par(mfrow = c(1, 3), mar = c(2, 2, 3, 4))
-plot(scenario_aoh_raster[[1]], main = format(scenario_times[1], "%Y"))
-plot(scenario_aoh_raster[[5]], main = format(scenario_times[5], "%Y"))
-plot(scenario_aoh_raster[[9]], main = format(scenario_times[9], "%Y"))
+shown <- c(1, 5, 9)
+terra::plot(
+  scenario_maps[[shown]],
+  main = scenario_years[shown],
+  range = c(0, 1), nc = 3, axes = FALSE
+)
 ```
 
 ![](ibis-isdm-integration_files/figure-html/scenario-plots-1.png)
 
-``` r
+## Binary threshold or continuous suitability?
 
-par(op)
-```
-
-``` r
-
-plot(
-  as.Date(scenario_summary$time),
-  scenario_summary$relative_change,
-  type = "b",
-  pch = 19,
-  xlab = "Year",
-  ylab = "Relative change",
-  main = "Scenario InSiGHTS index"
-)
-abline(h = 0, lty = 2, col = "grey50")
-```
-
-![](ibis-isdm-integration_files/figure-html/scenario-index-plot-1.png)
-
-## Continuous Suitability
-
-Continuous suitability is not a special ibis dispatch mode in
-`ibis.insights`. Extract it from the `ibis.iSDM` object and pass the
-resulting `SpatRaster` or `stars` object to the normal raster methods.
+The direct methods always use the **thresholded** map, where every cell
+is either in or out of the range. To keep the model’s continuous
+suitability (0 to 1) instead, take that layer from the scenario and pass
+it as an ordinary `stars` object.
 
 ``` r
 
-scenario_layers <- mod$get_data()
-suitability_name <- setdiff(names(scenario_layers), "threshold")[1]
-suitability_projection <- scenario_layers[suitability_name]
-names(suitability_projection) <- "suitability"
+suitability_projection <- mod$get_data()["suitability"]
 
 suitability_aoh <- insights_fraction(
   range = suitability_projection,
@@ -377,19 +350,35 @@ suitability_aoh <- insights_fraction(
   clamp = TRUE
 )
 
-insights_summary(suitability_aoh, relative = TRUE)
-#>         time       band suitability unit relative_change
-#> 1 2015-01-01 2015-01-01        0.00  km2      0.00000000
-#> 2 2025-01-01 2025-01-01   -26412.91  km2     -0.02409323
-#> 3 2035-01-01 2035-01-01   -59455.48  km2     -0.05423389
-#> 4 2045-01-01 2045-01-01   -96997.94  km2     -0.08847923
-#> 5 2055-01-01 2055-01-01  -141190.15  km2     -0.12879032
-#> 6 2065-01-01 2065-01-01  -187187.09  km2     -0.17074764
-#> 7 2075-01-01 2075-01-01  -230156.64  km2     -0.20994346
-#> 8 2085-01-01 2085-01-01  -273804.68  km2     -0.24975816
-#> 9 2095-01-01 2095-01-01  -311189.54  km2     -0.28385976
+suitability_summary <- insights_summary(suitability_aoh, relative = TRUE)
 ```
 
-Use the thresholded workflow when a binary area of habitat is required,
-and use an extracted suitability workflow when the climatic suitability
-value should remain part of the final index.
+The two approaches can tell quite different stories. With a threshold, a
+cell drops out completely once its suitability falls below the cut-off;
+with continuous suitability, the same cell loses value gradually.
+
+``` r
+
+years <- as.integer(scenario_years)
+index_cols <- c("#1F6E8C", "#E07A1F")
+matplot(
+  years,
+  cbind(scenario_summary$relative_change, suitability_summary$relative_change) * 100,
+  type = "b", pch = 19, lty = 1, col = index_cols,
+  xlab = "Year", ylab = "Change in habitat since 2015 (%)",
+  main = "Threshold vs. continuous suitability"
+)
+abline(h = 0, lty = 2, col = "grey50")
+legend(
+  "bottomleft",
+  legend = c("Thresholded range (direct method)", "Continuous suitability"),
+  col = index_cols, pch = 19, bty = "n"
+)
+```
+
+![](ibis-isdm-integration_files/figure-html/compare-plot-1.png)
+
+Use the thresholded workflow when you need area of habitat in the
+classic sense (a species is present or not), and continuous suitability
+when the strength of the climatic signal should carry through to the
+final index.

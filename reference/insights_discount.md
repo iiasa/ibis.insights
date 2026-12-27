@@ -59,6 +59,20 @@ When `a50` and `k` are supplied, `target_age` and `target` are ignored.
 The `tau` and smoothed-threshold parameterizations are mutually
 exclusive.
 
+**Starting value and ceiling**: in all three forms the maturity factor
+\\Q\\ can be rescaled to start at `q0` and level off at `qmax`:
+
+\$\$Q^\* = q_0 + (q\_{max} - q_0) \times Q\$\$
+
+`q0` is the value new habitat already provides (e.g. restored sites
+often start at around a tenth of reference value), and `qmax` the share
+of reference value that is eventually reached (restored sites often stay
+below reference). With `q0` and `qmax`, `target` is the share of the way
+from `q0` to `qmax`, not of full value. The defaults `q0 = 0` and
+`qmax = 1` leave the factor unchanged.
+
+With the defaults `q0 = 0` and `qmax = 1`:
+
 - In the target-age and timescale forms, at `age = 0`: the factor is `0`
   – no habitat value for brand-new land-use.
 
@@ -84,20 +98,22 @@ insights_discount(
   target = 0.95,
   tau = NULL,
   a50 = NULL,
-  k = NULL
+  k = NULL,
+  q0 = 0,
+  qmax = 1
 )
 
 # S4 method for class 'SpatRaster,SpatRaster'
-insights_discount(lu,age,target_age,target,tau,a50,k)
+insights_discount(lu,age,target_age,target,tau,a50,k,q0,qmax)
 
 # S4 method for class 'SpatRaster,stars'
-insights_discount(lu,age,target_age,target,tau,a50,k)
+insights_discount(lu,age,target_age,target,tau,a50,k,q0,qmax)
 
 # S4 method for class 'stars,SpatRaster'
-insights_discount(lu,age,target_age,target,tau,a50,k)
+insights_discount(lu,age,target_age,target,tau,a50,k,q0,qmax)
 
 # S4 method for class 'stars,stars'
-insights_discount(lu,age,target_age,target,tau,a50,k)
+insights_discount(lu,age,target_age,target,tau,a50,k,q0,qmax)
 ```
 
 ## Arguments
@@ -154,6 +170,17 @@ insights_discount(lu,age,target_age,target,tau,a50,k)
   parameter for the smoothed-threshold parameterization. Must be
   supplied together with `a50`.
 
+- q0:
+
+  A single [`numeric`](https://rdrr.io/r/base/numeric.html) in
+  `[0, qmax]`: the starting value of the maturity factor (lower
+  asymptote in the smoothed-threshold form). Default: `0`.
+
+- qmax:
+
+  A single [`numeric`](https://rdrr.io/r/base/numeric.html) in `(0, 1]`:
+  the ceiling of the maturity factor reached at high age. Default: `1`.
+
 ## Value
 
 A discounted version of `lu` in the same format as the input.
@@ -185,13 +212,13 @@ age <- age * 20
 
 # Specify that habitat reaches 95% of full value at age 20.
 lu_discounted <- insights_discount(lu, age, target_age = 20, target = 0.95)
-#>   |                                                                              |                                                                      |   0%  |                                                                              |======================================================================| 100%
 # Alternative timescale form if tau is known directly:
 lu_discounted_tau <- insights_discount(lu, age, tau = 20)
-#>   |                                                                              |                                                                      |   0%  |                                                                              |======================================================================| 100%
 # Smoothed-threshold form:
 lu_discounted_smooth <- insights_discount(lu, age, a50 = 10, k = 0.4)
-#>   |                                                                              |                                                                      |   0%  |                                                                              |======================================================================| 100%
+# Start at 0.1 and level off at 0.9 of full value:
+lu_discounted_bounded <- insights_discount(lu, age, tau = 20,
+                                           q0 = 0.1, qmax = 0.9)
 out1 <- insights_fraction(range = range, lu = lu)
 out2 <- insights_fraction(range = range, lu = lu_discounted)
 op <- graphics::par(mfrow = c(1, 2))

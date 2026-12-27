@@ -32,8 +32,11 @@ insights_summary(obj,toArea,fun,relative,symmetric)
   or temporal
   [`stars`](https://r-spatial.github.io/sf/reference/stars.html) object
   with the applied InSiGHTS outputs from `insights_fraction` or
-  `insights_area`. If the number of layers is greater than 1, the
-  parameter `"relative"` might be applied.
+  `insights_area`. A
+  [`stars`](https://r-spatial.github.io/sf/reference/stars.html) object
+  must have a single attribute; its `time` (or `Time`) dimension may
+  hold dates, years, or CF-style time units. If the number of layers is
+  greater than 1, the parameter `"relative"` might be applied.
 
 - toArea:
 
@@ -62,8 +65,24 @@ insights_summary(obj,toArea,fun,relative,symmetric)
 
 ## Value
 
-A [`data.frame`](https://rdrr.io/r/base/data.frame.html) with area
-estimates or the respective indicator.
+A [`data.frame`](https://rdrr.io/r/base/data.frame.html) with one row
+per layer (time step) and the columns:
+
+- `time`: the time stamp of the layer (`NA` if none is set).
+
+- `suitability`: the suitable habitat summarized with `fun`. **With
+  `relative = TRUE` and more than one time step, this is the difference
+  from the first time step** (\\x_t - x_0\\), not the absolute value.
+  Use `relative = FALSE` for absolute values.
+
+- `unit`: `"km2"` if values were multiplied by cell area, otherwise
+  `"input"` (the units of `obj`).
+
+- `relative_change`: \\(x_t - x_0) / x_0\\, only with `relative = TRUE`
+  and more than one time step. `NA` (with a warning) when \\x_0 = 0\\.
+
+- `relative_change_sym`: \\(x_t - x_0) / (x_t + x_0)\\, only with
+  `symmetric = TRUE`.
 
 ## Details
 
@@ -78,8 +97,9 @@ reported as an additional column `relative_change_sym`:
 This metric is bounded in \\\[-1, 1\]\\ and is preferred over the
 standard relative change when the baseline habitat area \\x_0\\ is small
 (causing the standard metric to become arbitrarily large), or when a
-bounded, symmetric index is needed for cross-species comparisons.
-Requires the baseline suitability (\\x_0\\) to be positive.
+bounded, symmetric index is needed for cross-species comparisons. It is
+`1` for any gain from a zero baseline and `NA` where both \\x_t\\ and
+\\x_0\\ are zero.
 
 ## References
 

@@ -17,13 +17,14 @@ relChangeSym(v)
 - v:
 
   A [`numeric`](https://rdrr.io/r/base/numeric.html) vector with length
-  greater than 1 and first element \> 0.
+  greater than 1.
 
 ## Value
 
 A [`numeric`](https://rdrr.io/r/base/numeric.html) vector of symmetric
-relative differences, bounded in \\\[-1, 1\]\\. Returns `NA` where the
-denominator \\x_t + x_0 = 0\\.
+relative differences, bounded in \\\[-1, 1\]\\ for non-negative inputs.
+Returns `NA` where the denominator \\x_t + x_0 = 0\\; a zero baseline
+gives `1` for any gain.
 
 ## Details
 
